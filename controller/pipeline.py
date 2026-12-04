@@ -20,6 +20,7 @@ from __future__ import annotations
 from pydantic import BaseModel
 
 from .contracts import IncidentReport
+from .events import emit
 from .history import HistoryQuery, HistoryReport, RememberRequest
 from .memory import Experience, Feedback, experience_from
 from .optimizer import Optimizer, OptimizerPolicy, tiers_from
@@ -78,20 +79,27 @@ class Controller:
     async def handle(self, report: IncidentReport, now: float | None = None) -> Resolution:
         found, calls = await self.look_up(report, now) if self.history == "on" else (None, [])
         decision = self.orchestrator.router.route(report, now=now, trust=found.trust if found else None)
+        emit("routed", priority=decision.priority, team=decision.team, owner_probs=decision.owner_probs,
+             agents=decision.agents, confident=decision.confident)
         d = await self.orchestrator.run(report, decision, now=now, history=found, calls=calls)
         if self.history == "on" and found is None:
             d.notes.append("no history agent answered: agents trusted by planning numbers, no past incidents")
         plan = self.optimizer.plan(d)
+        emit("plan", **plan_summary(plan))
         threshold = self.orchestrator.policy.second_look_below
         if plan.confidence < threshold:
             reason = (f"best plan only {plan.confidence:.0%} sure" if plan.kind == "remediate"
                       else "no plan worth acting on")
+            emit("second_look", reason=reason, domain=plan.owner)
             if await self.orchestrator.second_look(report, d, plan.owner, reason, now):
                 plan = self.optimizer.plan(d)
+                emit("plan", **plan_summary(plan), revised=True)
         plan.policy = await self._policy(plan, d, now)
         if (self.optimizer.policy.approval and plan.kind == "remediate" and plan.policy.approved
                 and plan.policy.needs_human):  # the gate wants an operator's yes: the plan waits for one
             plan.kind = "approve"
+        emit("decided", **plan_summary(plan), approved=plan.policy.approved, needs_human=plan.policy.needs_human,
+             policy_reasons=plan.policy.reasons, agent_calls=len(d.calls), cost_units=d.cost_units)
         return Resolution(deliberation=d, plan=plan)
 
     async def _policy(self, plan: RemediationPlan, d: Deliberation, now: float | None) -> PolicyDecision:
@@ -103,6 +111,13 @@ class Controller:
         d.notes.append("no policy agent answered")
         return PolicyDecision(approved=False, needs_human=True,
                               reasons=["no policy agent answered: a human must check this plan"])
+
+
+def plan_summary(plan: RemediationPlan) -> dict:
+    """The plan in a few fields, for the live feed."""
+    return {"kind": plan.kind, "owner": plan.owner, "confidence": plan.confidence,
+            "expected_loss": plan.expected_loss, "root_cause": plan.root_cause,
+            "stages": [[f"{a.intent} on {a.target} {a.params}" for a in st] for st in plan.stages()]}
 
 
 def format_plan(plan: RemediationPlan) -> str:

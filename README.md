@@ -248,6 +248,41 @@ agent cost 9.89 (no history) -> 3.71 (trust) -> 2.88 (trust + past cases + prece
 escalations 220 -> 2; learning as it goes from an empty memory, 2.2-2.5 per incident. On fault types the
 memory never saw, it finds almost nothing similar (0.28 per incident) and nothing wrong runs.
 
+## The incident service: HTTP API, live feed, human approval (Block 7a)
+
+`service/` puts the controller behind an asynchronous **FastAPI** service. Each incident becomes a
+**run** in the background: investigating -> executing, or awaiting a person's approval, or escalated ->
+resolved / unresolved (or "planned" when the executor is a dry run). Every step is streamed live over
+**Server-Sent Events** (agent asked, answer back, routing, plan, policy decision, approval, stage run,
+health check, remembered), numbered so a browser that reconnects replays what it missed
+(`Last-Event-ID`). Plans that need a person stop at an **approval** bound to the stage's exact actions
+(a fingerprint, `stage_hash`): a decision for other actions is refused, an unanswered request expires
+and that stage never runs. After execution, the verified outcome goes to the history agent, the same
+learning loop as the command line; a dry run verifies nothing and teaches nothing.
+
+```bash
+pip install -e ".[service]"
+python -m service --incidents data/synthetic/dev/incidents.jsonl --model models/logreg100.json     --calibration models/conformal.json --memory models/memory     --executor simulated --data data/synthetic/dev        # the full loop on synthetic incidents
+# interactive API docs: http://127.0.0.1:8000/docs
+```
+
+| endpoint | what it does |
+|---|---|
+| `POST /api/v1/runs` | start a run for an incident (`{"incident_id": ...}`) -> 202 |
+| `GET /api/v1/runs`, `/runs/{id}` | runs, and one run with the controller's record and what was executed |
+| `GET /api/v1/runs/{id}/events` | the run's live steps (SSE, with replay) |
+| `GET /api/v1/approvals?status=pending` | what waits for a person |
+| `POST /api/v1/approvals/{id}` | approve or reject one stage (`decision`, `operator`, `stage_hash`) |
+| `GET /api/v1/events` | every run's steps (SSE), for a dashboard |
+| `GET /api/v1/agents`, `/stats`, `/incidents`, `/health`, `/ready` | pool, counts and times, runnable incidents, probes |
+
+Executors: `dryrun` (default) changes nothing; `simulated` pretends to run stages and judges health from
+the synthetic answer key (lab code, wired only in the demo entry point: the service itself never reads
+ground truth, `tests/test_controller_isolation.py`). On the real sandbox this slot is the MCP execution
+gateway (next blocks). `--link a2a` uses agents already serving (`python -m agents serve ...`). Runs live
+in the process for now; surviving a restart comes with durable workflow state (LangGraph checkpoints in
+PostgreSQL). No login yet: keep it on localhost.
+
 ## Layout
 
 ```
@@ -257,6 +292,7 @@ runtime/defaults/         deployed (known-good) service configs; live copies are
 oncall/                   lab: faults, actions, oracle, incidents, episodes, CLI
 controller/               the intelligent controller, built block by block (never imports oncall/)
 agents/                   expert agents: evidence tools, reasoners (rules / Ollama), A2A servers (agents/server.py)
+service/                  the incident service: FastAPI API, live SSE feed, approvals (Block 7a)
 agents/cards/             A2A Agent Cards of the default agent pool (python -m controller agents --export agents/cards)
 samples/                  hand-written incidents for checking controller intake (not training data)
 tests/                    unit tests for the pure logic

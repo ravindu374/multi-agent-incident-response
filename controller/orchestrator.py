@@ -39,6 +39,7 @@ from pydantic import BaseModel, Field
 
 from .cards import WELL_KNOWN_CARD_PATH, AgentCard
 from .checks import CHECK
+from .events import emit, summarize
 from .contracts import IncidentReport
 from .history import HistoryQuery, HistoryReport, RememberAck, RememberRequest
 from .plan import PolicyDecision
@@ -249,6 +250,7 @@ class Orchestrator:
             d.notes.append(f"{reason}, and no other {domain} agent is available")
             return None
         d.escalations.append(f"{reason}: asked {choice.agent_id} to look at {domain}")
+        emit("escalation", reason=reason, agent=choice.agent_id, domain=domain)
         choice.fallbacks = []  # an escalation is one deliberate extra call, not a retry chain
         return await self._investigate(report, choice, d, now, "consult",
                                        question=f"{reason}; please investigate {domain} in depth")
@@ -287,6 +289,7 @@ class Orchestrator:
                 d.notes.append(f"{', '.join(who)} pointed to {domain}, but no {domain} agent is available")
                 continue
             d.transfers.append(f"{', '.join(who)} pointed to {domain}: asked {choice.agent_id}")
+            emit("pointer", by=who, domain=domain, agent=choice.agent_id)
             asked.add(domain)
             await self._investigate(report, choice, d, now, "consult",
                                     question=f"{', '.join(who)} found evidence pointing to {domain}")
@@ -340,17 +343,22 @@ class Orchestrator:
         send = getattr(self.link, {"investigate": "investigate", "review": "review", "policy": "review_plan",
                                    "history": "history", "remember": "remember"}[kind])
         self.registry.begin_task(agent_id)
+        emit("call_started", agent=agent_id, kind=kind, domain=domain)
         t0 = time.monotonic()
         try:
             result = await send(card, payload)
         except Exception as e:  # a failed agent is recorded and replaced, never fatal
             seconds = time.monotonic() - t0
             self.registry.end_task(agent_id, ok=False, latency_s=seconds, now=now)
+            emit("call_finished", agent=agent_id, kind=kind, domain=domain, ok=False, seconds=round(seconds, 2),
+                 error=f"{type(e).__name__}: {e}"[:300])
             return None, AgentCall(agent_id=agent_id, domain=domain, kind=kind, ok=False, seconds=round(seconds, 2),
                                    cost_units=profile.cost_units, detail=f"{type(e).__name__}: {e}"[:300])
         seconds = time.monotonic() - t0
         self.registry.end_task(agent_id, ok=True, latency_s=seconds, now=now)
         self.registry.heartbeat(agent_id, now=now)  # an answer proves the agent is alive
+        emit("call_finished", agent=agent_id, kind=kind, domain=domain, ok=True, seconds=round(seconds, 2),
+             summary=summarize(result))
         return result, AgentCall(agent_id=agent_id, domain=domain, kind=kind, ok=True, seconds=round(seconds, 2),
                                  cost_units=profile.cost_units)
 
