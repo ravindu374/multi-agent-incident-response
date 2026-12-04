@@ -283,6 +283,30 @@ gateway (next blocks). `--link a2a` uses agents already serving (`python -m agen
 in the process for now; surviving a restart comes with durable workflow state (LangGraph checkpoints in
 PostgreSQL). No login yet: keep it on localhost.
 
+## The operations dashboard (Block 7b)
+
+`web/` is a **Next.js 16 + React 19 + TypeScript + Tailwind 4** dashboard on top of the incident service.
+It holds one Server-Sent Events connection to the service's global feed (shared by every page) and opens a
+second one per incident page; the browser reconnects by itself and the service replays what was missed.
+
+| page | what it shows |
+|---|---|
+| Operations `/` | tiles (active, needs approval, resolved share, time to plan / resolve, agent calls), the runs, a live activity feed, and "start an incident" |
+| Incident `/runs/{id}` | the live timeline next to the record: routing probabilities, each agent's answer and the reviews of it, the plan options with expected loss, the policy agent's reasons, similar past incidents, what was executed; the approval card when a stage waits for a person |
+| Approvals `/approvals` | pending stages with their exact actions, root cause and precedents; approve / reject with a name and a comment (sent with the stage's fingerprint); decided ones below |
+| Agents `/agents` | the pool from the Agent Cards: role, tier, domain, model, live status, answers, failures, latency |
+
+```bash
+# terminal 1: the service (see above)
+python -m service --incidents data/synthetic/dev/incidents.jsonl --model models/logreg100.json     --calibration models/conformal.json --memory models/memory --executor simulated --data data/synthetic/dev
+# terminal 2: the dashboard
+cd web && npm install && npm run dev        # http://localhost:3000
+```
+
+The service URL comes from `NEXT_PUBLIC_API_URL` (default `http://127.0.0.1:8000`); the service allows
+`localhost:3000` (CORS). `npm run build` type-checks and builds; `npm run typecheck` only type-checks.
+Light and dark follow the system setting; on a phone the tables drop their less important columns.
+
 ## Layout
 
 ```
@@ -293,6 +317,7 @@ oncall/                   lab: faults, actions, oracle, incidents, episodes, CLI
 controller/               the intelligent controller, built block by block (never imports oncall/)
 agents/                   expert agents: evidence tools, reasoners (rules / Ollama), A2A servers (agents/server.py)
 service/                  the incident service: FastAPI API, live SSE feed, approvals (Block 7a)
+web/                      the operations dashboard: Next.js + TypeScript + Tailwind (Block 7b)
 agents/cards/             A2A Agent Cards of the default agent pool (python -m controller agents --export agents/cards)
 samples/                  hand-written incidents for checking controller intake (not training data)
 tests/                    unit tests for the pure logic
