@@ -68,6 +68,7 @@ function ServiceStatus() {
         <>
           <div>executor: {ready.executor}</div>
           <div>history agent: {ready.history} · agents {ready.agents_available}/{ready.agents}</div>
+          <div>runs: {ready.durable ? "survive restarts (LangGraph)" : "in memory (lost on restart)"}</div>
         </>
       )}
     </div>

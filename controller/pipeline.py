@@ -77,13 +77,33 @@ class Controller:
         return None, calls
 
     async def handle(self, report: IncidentReport, now: float | None = None) -> Resolution:
-        found, calls = await self.look_up(report, now) if self.history == "on" else (None, [])
+        found, calls = await self.step_history(report, now)
+        decision = self.step_route(report, found, now)
+        d = await self.step_deliberate(report, decision, found, calls, now)
+        plan = await self.step_plan(report, d, now)
+        plan = await self.step_policy(plan, d, now)
+        return Resolution(deliberation=d, plan=plan)
+
+    # -- the steps of handle(), one by one: a durable workflow runs each as its own node (service/durable.py)
+    async def step_history(self, report: IncidentReport, now: float | None = None
+                           ) -> tuple[HistoryReport | None, list[AgentCall]]:
+        return await self.look_up(report, now) if self.history == "on" else (None, [])
+
+    def step_route(self, report: IncidentReport, found: HistoryReport | None, now: float | None = None):
         decision = self.orchestrator.router.route(report, now=now, trust=found.trust if found else None)
         emit("routed", priority=decision.priority, team=decision.team, owner_probs=decision.owner_probs,
              agents=decision.agents, confident=decision.confident)
+        return decision
+
+    async def step_deliberate(self, report: IncidentReport, decision, found: HistoryReport | None,
+                              calls: list[AgentCall], now: float | None = None) -> Deliberation:
         d = await self.orchestrator.run(report, decision, now=now, history=found, calls=calls)
         if self.history == "on" and found is None:
             d.notes.append("no history agent answered: agents trusted by planning numbers, no past incidents")
+        return d
+
+    async def step_plan(self, report: IncidentReport, d: Deliberation, now: float | None = None) -> RemediationPlan:
+        """The optimizer's plan; if it is unsure, a stronger agent's second look first (it changes d)."""
         plan = self.optimizer.plan(d)
         emit("plan", **plan_summary(plan))
         threshold = self.orchestrator.policy.second_look_below
@@ -94,13 +114,16 @@ class Controller:
             if await self.orchestrator.second_look(report, d, plan.owner, reason, now):
                 plan = self.optimizer.plan(d)
                 emit("plan", **plan_summary(plan), revised=True)
+        return plan
+
+    async def step_policy(self, plan: RemediationPlan, d: Deliberation, now: float | None = None) -> RemediationPlan:
         plan.policy = await self._policy(plan, d, now)
         if (self.optimizer.policy.approval and plan.kind == "remediate" and plan.policy.approved
                 and plan.policy.needs_human):  # the gate wants an operator's yes: the plan waits for one
             plan.kind = "approve"
         emit("decided", **plan_summary(plan), approved=plan.policy.approved, needs_human=plan.policy.needs_human,
              policy_reasons=plan.policy.reasons, agent_calls=len(d.calls), cost_units=d.cost_units)
-        return Resolution(deliberation=d, plan=plan)
+        return plan
 
     async def _policy(self, plan: RemediationPlan, d: Deliberation, now: float | None) -> PolicyDecision:
         request = PolicyRequest(plan=plan, priority=d.routing.priority)

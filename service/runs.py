@@ -221,6 +221,7 @@ class RunManager:
         self.runs[run.id], self._reports[run.id], self.logs[run.id] = run, report, EventLog()
         self._execution[run.id] = []
         self._publish(run, "run_created", incident_id=run.incident_id, title=run.title, priority=run.priority)
+        self._changed(run)
         self._tasks[run.id] = asyncio.create_task(self._drive(run), name=run.id)
         return run
 
@@ -265,6 +266,7 @@ class RunManager:
             raise BadDecision(409, "these are not the actions awaiting approval (the plan changed or the page is stale)")
         approval.status = "approved" if approve else "rejected"
         approval.decided_at, approval.operator, approval.comment = _iso(_now()), operator, comment
+        self._approval_changed(approval)
         future = self._decisions.pop(approval_id, None)
         if future is not None and not future.done():
             future.set_result(approval.status)
@@ -275,6 +277,7 @@ class RunManager:
 
     def _expire(self, approval: Approval) -> None:
         approval.status = "expired"
+        self._approval_changed(approval)
         future = self._decisions.pop(approval.id, None)
         if future is not None and not future.done():
             future.set_result("expired")
@@ -288,6 +291,7 @@ class RunManager:
                             created_at=_iso(created),
                             expires_at=_iso(created + timedelta(seconds=self.approval_timeout_s)))
         self.approvals[approval.id] = approval
+        self._approval_changed(approval)
         future = asyncio.get_running_loop().create_future()
         self._decisions[approval.id] = future
         run.approvals.append(approval.id)
@@ -378,12 +382,24 @@ class RunManager:
 
     # -- bookkeeping
     def _publish(self, run: RunSummary, event: str, **data: Any) -> None:
-        self.logs[run.id].publish(run.id, event, data)
+        item = self.logs[run.id].publish(run.id, event, data)
+        self._event_added(run, item)
         self.feed.publish(run.id, event, data)
 
     def _set(self, run: RunSummary, status: str, **data: Any) -> None:
         run.status, run.updated_at = status, _iso(_now())
         self._publish(run, "status", status=status, **data)
+        self._changed(run)
+
+    # hooks for a manager that keeps its state across restarts (service/durable.py); here they do nothing
+    def _changed(self, run: RunSummary) -> None:
+        pass
+
+    def _approval_changed(self, approval: Approval) -> None:
+        pass
+
+    def _event_added(self, run: RunSummary, item: RunEvent) -> None:
+        pass
 
     def _finish(self, run: RunSummary, status: str, outcome: str) -> None:
         run.outcome, run.finished_at = outcome, _iso(_now())

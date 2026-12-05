@@ -1,0 +1,38 @@
+# The incident service in Docker (Linux), with durable runs (LangGraph checkpoints) that survive restarts.
+# Separate from docker-compose.yml, which is the platform under test: the AI side never shares its network.
+#
+#   docker compose -f docker-compose.app.yml up --build -d     # API: http://127.0.0.1:8000/docs
+#   docker compose -f docker-compose.app.yml restart service    # runs (and waiting approvals) survive it
+#   docker compose -f docker-compose.app.yml run --rm service python -m unittest discover -s tests -t .
+#   the dashboard stays on Windows:  cd web && npm run dev       # http://localhost:3000
+name: a2a-oncall-app
+
+services:
+  service:
+    build:
+      context: .
+      dockerfile: docker/service.Dockerfile
+    image: a2a-oncall-service:dev
+    command:
+      - python
+      - -m
+      - service
+      - --host=0.0.0.0
+      - --port=8000
+      - --incidents=data/synthetic/dev/incidents.jsonl
+      - --model=models/logreg100.json
+      - --calibration=models/conformal.json
+      - --executor=simulated            # demo: health judged from the synthetic answer key
+      - --data=data/synthetic/dev
+      - --memory=/state/memory          # the history agent's memory, kept in the volume
+      - --durable=/state                # LangGraph checkpoints + runs, approvals, events, execution ledger
+    ports:
+      - "127.0.0.1:${SERVICE_PORT:-8000}:8000"   # this PC only, never the network (SERVICE_PORT=8001 if 8000 is busy)
+    volumes:
+      - ./data:/app/data:ro             # synthetic incidents (generated locally, not in git)
+      - ./models:/app/models:ro         # trained classifier + conformal calibration
+      - app-state:/state
+    restart: unless-stopped
+
+volumes:
+  app-state:

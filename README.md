@@ -307,6 +307,34 @@ The service URL comes from `NEXT_PUBLIC_API_URL` (default `http://127.0.0.1:8000
 `localhost:3000` (CORS). `npm run build` type-checks and builds; `npm run typecheck` only type-checks.
 Light and dark follow the system setting; on a phone the tables drop their less important columns.
 
+## Durable runs with LangGraph, in Docker (Block 8)
+
+With `--durable DIR`, each run is a **LangGraph** graph whose state is saved after every step
+(`service/durable.py`): history -> route -> deliberate -> plan -> policy -> (approve) -> execute -> learn ->
+close. Each node calls one step of the controller (`Controller.step_*`), so the routing, the agents, the
+optimizer and the policy agent are unchanged; LangGraph decides what runs next and checkpoints it
+(`durability="sync"`: saved before the next step starts).
+
+- **Restarts.** A run stopped mid-step continues from its last saved step; a run waiting for a person is still
+  waiting, and the decision resumes it (LangGraph `interrupt` / `Command(resume=...)`). Runs, approvals and
+  every event are kept too (`service/store.py`, SQLite), so the feed replays as one unbroken sequence.
+- **No fix runs twice.** The execution ledger marks a stage "started" before the executor is called and "done"
+  after. A resumed run that finds "started" without "done" does not run it again; the health check decides.
+
+LangGraph does not load on the Windows dev laptop (Windows Application Control blocks its compiled dependency
+`ormsgpack`), so the durable service runs in Docker, separate from the platform under test:
+
+```bash
+docker compose -f docker-compose.app.yml up --build -d     # http://127.0.0.1:8000/docs  (SERVICE_PORT=8001 if busy)
+docker compose -f docker-compose.app.yml restart service    # waiting approvals and finished runs survive it
+docker compose -f docker-compose.app.yml run --rm service python -m unittest discover -s tests -t .   # all tests, LangGraph included
+docker compose -f docker-compose.app.yml stop               # the volume keeps the state
+```
+
+The image pins the versions the code is tested with (`docker/constraints.txt`): a fresh unpinned build once
+picked up FastAPI 0.165 + OpenTelemetry 1.46, which do not work together. Without `--durable` (as on Windows)
+the service keeps runs in memory; `/api/v1/ready` and the dashboard say which.
+
 ## Layout
 
 ```
@@ -318,6 +346,7 @@ controller/               the intelligent controller, built block by block (neve
 agents/                   expert agents: evidence tools, reasoners (rules / Ollama), A2A servers (agents/server.py)
 service/                  the incident service: FastAPI API, live SSE feed, approvals (Block 7a)
 web/                      the operations dashboard: Next.js + TypeScript + Tailwind (Block 7b)
+docker/                   the service image (Block 8): Dockerfile + pinned versions
 agents/cards/             A2A Agent Cards of the default agent pool (python -m controller agents --export agents/cards)
 samples/                  hand-written incidents for checking controller intake (not training data)
 tests/                    unit tests for the pure logic

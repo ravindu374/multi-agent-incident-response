@@ -235,7 +235,7 @@ class ApprovalTest(ServiceCase):
         asyncio.run(main())
 
     def test_an_unanswered_request_expires(self):
-        manager, app = self.service(timeout=0.3)
+        manager, app = self.service(timeout=1.0)  # long enough to see the request on a slow machine
 
         async def main():
             async with self.client(app) as c:

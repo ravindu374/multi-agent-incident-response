@@ -149,6 +149,14 @@ export function describe(e: RunEvent): { text: string; detail?: string; tone: To
         text: `Stage ${d.stage} done: ${d.healthy === true ? "health checks pass" : d.healthy === false ? "still broken" : "not verified (dry run)"}`,
         tone: d.healthy === true ? "good" : d.healthy === false ? "bad" : "neutral",
       };
+    case "recovered":
+      return {
+        text: "Service restarted: run recovered from its last saved step",
+        detail: d.waiting_for_approval ? "still waiting for a person" : "continuing where it stopped",
+        tone: "warn",
+      };
+    case "stage_interrupted":
+      return { text: `Stage ${d.stage} was cut off by the restart`, detail: "not run again; the health check decides", tone: "warn" };
     case "remembered":
       return { text: "Verified outcome remembered by the history agent", detail: `owner: ${d.owner ?? "unknown"}`, tone: "info" };
     case "finished":

@@ -28,6 +28,9 @@ def main() -> int:
                    help="dryrun: change nothing; simulated: pretend to run stages, health from the answer key (lab)")
     p.add_argument("--data", type=Path, default=None, help="--executor simulated: the dataset with ground truth")
     p.add_argument("--approval-timeout", type=float, default=1800.0, help="seconds before an approval request expires")
+    p.add_argument("--durable", type=Path, default=None,
+                   help="keep runs across restarts in this folder (LangGraph checkpoints + SQLite); needs LangGraph, "
+                        "which runs in Docker (docker-compose.app.yml)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     args = p.parse_args()
@@ -54,10 +57,20 @@ def main() -> int:
     else:
         controller, incidents = build_local(args.incidents, args.model, args.calibration, args.memory, args.trust,
                                             args.reasoner)
-    manager = RunManager(controller, executor, approval_timeout_s=args.approval_timeout, prepare=prepare)
+    if args.durable:
+        try:
+            from .durable import DurableRunManager
+        except ImportError as e:
+            p.error(f"--durable needs LangGraph ({e}). On the Windows laptop Windows Application Control blocks it: "
+                    "run the service in Docker (docker compose -f docker-compose.app.yml up)")
+        manager = DurableRunManager(controller, executor, state_dir=args.durable,
+                                    approval_timeout_s=args.approval_timeout, prepare=prepare)
+    else:
+        manager = RunManager(controller, executor, approval_timeout_s=args.approval_timeout, prepare=prepare)
     app = create_app(manager, incidents)
+    kept = f"survive restarts ({args.durable})" if args.durable else "live in memory (lost on restart)"
     print(f"incident service: {len(incidents)} incidents; agents {args.link}; executor: {manager.executor.name}; "
-          f"history {controller.history}\n  API docs: http://{args.host}:{args.port}/docs")
+          f"history {controller.history}; runs {kept}\n  API docs: http://{args.host}:{args.port}/docs")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 

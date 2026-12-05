@@ -18,6 +18,7 @@ SSE is one-way (server -> browser), which is all a live feed needs; decisions go
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from typing import Literal
 
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Query, Request
@@ -93,9 +94,19 @@ def _after(after: int, last_event_id: str | None) -> int:
 def create_app(manager: RunManager, incidents: dict[str, IncidentReport] | None = None,
                origins: tuple[str, ...] = ("http://localhost:3000", "http://127.0.0.1:3000")) -> FastAPI:
     incidents = incidents or {}
-    app = FastAPI(title="a2a-oncall incident service", version="1.0",
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if hasattr(manager, "open"):  # a durable manager: load what survived the last run, continue it
+            await manager.open()
+        yield
+        if hasattr(manager, "close"):
+            await manager.close()
+
+    app = FastAPI(title="a2a-oncall incident service", version="1.0", lifespan=lifespan,
                   description="Runs incidents through the multi-agent controller, streams every step live, and "
                               "asks a person to approve the plans that need it.")
+    app.state.manager = manager
     app.add_middleware(CORSMiddleware, allow_origins=list(origins), allow_methods=["GET", "POST"],
                        allow_headers=["*"], expose_headers=["Location"])
     api = APIRouter(prefix=f"/api/{API_VERSION}")
@@ -110,6 +121,7 @@ def create_app(manager: RunManager, incidents: dict[str, IncidentReport] | None 
         alive = [a for a in registry.agents() if registry.check(a) is None or registry.profile(a).role in
                  ("policy", "history")]
         return {"ready": True, "executor": manager.executor.name, "history": manager.controller.history,
+                "durable": getattr(manager, "durable", False),
                 "agents": len(registry.agents()), "agents_available": len(alive), "incidents": len(incidents)}
 
     @api.get("/incidents", response_model=Page)

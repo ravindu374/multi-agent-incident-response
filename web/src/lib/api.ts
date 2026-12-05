@@ -194,6 +194,7 @@ export interface Ready {
   ready: boolean;
   executor: string;
   history: string;
+  durable: boolean;
   agents: number;
   agents_available: number;
   incidents: number;
@@ -247,5 +248,5 @@ export const api = {
 export const EVENT_NAMES = [
   "run_created", "status", "history", "call_started", "call_finished", "routed", "plan", "second_look",
   "escalation", "pointer", "decided", "approval_requested", "approval_decided", "stage_started",
-  "stage_finished", "remembered", "finished",
+  "stage_finished", "stage_interrupted", "remembered", "recovered", "finished",
 ] as const;

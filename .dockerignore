@@ -1,0 +1,17 @@
+# what the service image does not need (data and models are mounted at run time)
+.git
+.venv
+web
+docs
+data
+models
+lab
+state
+runtime/*.json
+runtime/*.tmp
+sandbox
+**/__pycache__
+**/*.pyc
+*.egg-info
+.pytest_cache
+*.sql
