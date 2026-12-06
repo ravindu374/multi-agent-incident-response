@@ -1,5 +1,6 @@
 # what the service image does not need (data and models are mounted at run time)
 .git
+.github
 .venv
 web
 docs

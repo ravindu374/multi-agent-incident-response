@@ -1,5 +1,7 @@
 # a2a-oncall
 
+[![CI](https://github.com/ravindu374/multi-agent-incident-response/actions/workflows/ci.yml/badge.svg)](https://github.com/ravindu374/multi-agent-incident-response/actions/workflows/ci.yml)
+
 Adaptive, domain-aware routing of production incidents across specialist AI agents that talk over the
 [A2A protocol](https://a2a-protocol.org/latest/).
 
@@ -9,9 +11,11 @@ and how to learn from verified outcomes. The research questions are about that r
 of the system exists so those decisions can be measured honestly.
 
 > **Status:** the controller (routing, A2A expert agents, cross-checking, the expected-loss optimizer,
-> the policy agent, human approval) and the experience memory, learned agent trust and the history agent are built and tested (255 unit tests) on
-> synthetic incidents, with rule-based and local-LLM agents (Ollama). The Docker sandbox is built and its
-> compose file validates, but it has not yet been run end to end (see [Calibration](#calibration)).
+> the policy agent, human approval), the experience memory, learned agent trust and the history agent, the
+> incident service with its dashboard, and durable runs (LangGraph, in Docker) are built and tested on
+> synthetic incidents, with rule-based and local-LLM agents (Ollama): 310 unit tests plus an end-to-end
+> restart test of the Docker image, run by [CI](#continuous-integration) on every push. The Docker sandbox
+> is built and its compose file validates, but it has not yet been run end to end (see [Calibration](#calibration)).
 
 ## The platform under test
 
@@ -339,6 +343,19 @@ The image pins the versions the code is tested with (`docker/constraints.txt`): 
 picked up FastAPI 0.165 + OpenTelemetry 1.46, which do not work together. Without `--durable` (as on Windows)
 the service keeps runs in memory; `/api/v1/ready` and the dashboard say which.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request:
+
+- **Python tests** on 3.10 (the laptop's version) and 3.12, with the versions the image pins, a throwaway
+  PostgreSQL 18 for the memory tests and LangGraph for the durable-run tests: the parts the Windows laptop
+  skips.
+- **Service image + restart smoke test** (`docker/smoke.py`): builds the image, starts the durable service on a
+  small synthetic dataset, lets a low-risk incident resolve by itself, then restarts the container while a
+  high-risk fix waits for approval. The same approval must still be waiting, the memory must survive, and
+  approving it must resolve the run.
+- **Dashboard build**: `npm ci`, type check, production build.
+
 ## Layout
 
 ```
@@ -350,7 +367,8 @@ controller/               the intelligent controller, built block by block (neve
 agents/                   expert agents: evidence tools, reasoners (rules / Ollama), A2A servers (agents/server.py)
 service/                  the incident service: FastAPI API, live SSE feed, approvals (Block 7a)
 web/                      the operations dashboard: Next.js + TypeScript + Tailwind (Block 7b)
-docker/                   the service image (Block 8): Dockerfile + pinned versions
+docker/                   the service image (Block 8): Dockerfile, pinned versions, CI smoke test
+.github/workflows/        CI: tests (+ PostgreSQL, LangGraph), image + restart smoke test, dashboard build
 agents/cards/             A2A Agent Cards of the default agent pool (python -m controller agents --export agents/cards)
 samples/                  hand-written incidents for checking controller intake (not training data)
 tests/                    unit tests for the pure logic

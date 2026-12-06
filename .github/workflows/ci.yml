@@ -1,0 +1,104 @@
+# Every push and pull request: the Python tests (LangGraph and PostgreSQL included, which the Windows laptop
+# cannot run), the service image with an end-to-end restart test, and the dashboard build.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Python ${{ matrix.python }} tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]   # the laptop's version (the floor) and a newer one; the image is 3.11
+    services:
+      postgres:   # a throwaway database for the PostgreSQL memory tests (tests/test_memory_pg.py)
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: a2a_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      A2A_TEST_DB: postgresql://postgres:ci@localhost:5432/a2a_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            docker/constraints.txt
+      - name: Install (the versions the image pins)
+        run: pip install -c docker/constraints.txt -e ".[agents,service,durable,db]"
+      - name: Tests
+        run: python -m unittest discover -s tests -t .
+
+  image:
+    name: Service image + restart smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the service image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/service.Dockerfile
+          tags: a2a-oncall-service:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: A small synthetic dataset
+        run: |
+          mkdir ci-data
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/ci-data:/out" a2a-oncall-service:ci python -c \
+            "from pathlib import Path; from oncall.synth import generate, write_dataset; write_dataset(Path('/out'), *generate(per_fault=2, seed=53))"
+      - name: Start the durable service
+        run: |
+          docker run -d --name smoke-service -p 127.0.0.1:8000:8000 \
+            -v "$PWD/ci-data:/app/data:ro" -v smoke-state:/state a2a-oncall-service:ci \
+            python -m service --host 0.0.0.0 --port 8000 --incidents data/incidents.jsonl \
+              --executor simulated --data data --memory /state/memory --durable /state
+      - name: Smoke test (a run resolves by itself; a waiting approval survives a container restart)
+        run: python3 docker/smoke.py --url http://127.0.0.1:8000 --data ci-data --container smoke-service
+      - name: Service log
+        if: always()
+        run: docker logs smoke-service
+
+  web:
+    name: Dashboard build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Production build
+        run: npm run build
