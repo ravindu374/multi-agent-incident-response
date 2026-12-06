@@ -194,6 +194,7 @@ export interface Ready {
   ready: boolean;
   executor: string;
   history: string;
+  memory: number | null; // past incidents the history agent can recall (null: agents run as A2A servers)
   durable: boolean;
   agents: number;
   agents_available: number;

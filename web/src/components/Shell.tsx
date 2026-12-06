@@ -67,7 +67,11 @@ function ServiceStatus() {
       {ready && !down && (
         <>
           <div>executor: {ready.executor}</div>
-          <div>history agent: {ready.history} · agents {ready.agents_available}/{ready.agents}</div>
+          <div>
+            history agent: {ready.history}
+            {ready.memory != null && ` · remembers ${ready.memory} incident${ready.memory === 1 ? "" : "s"}`}
+          </div>
+          <div>agents available: {ready.agents_available}/{ready.agents}</div>
           <div>runs: {ready.durable ? "survive restarts (LangGraph)" : "in memory (lost on restart)"}</div>
         </>
       )}

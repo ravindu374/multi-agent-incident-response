@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 
+from oncall.memory_eval import build_memory
 from oncall.sim_executor import SimulatedExecutor
 from oncall.synth import generate
 from oncall.synth.generate import write_dataset
@@ -261,6 +262,54 @@ class ApprovalTest(ServiceCase):
                 self.assertEqual((await c.post(f"{API}/runs/{run_id}/cancel")).status_code, 409)
 
         asyncio.run(main())
+
+
+class SeedMemoryTest(ServiceCase):
+    """A fresh memory (a new Docker volume) starts from a memory learned earlier, and keeps its own outcomes."""
+
+    def test_a_fresh_memory_starts_from_the_seed_and_keeps_what_it_verified_itself(self):
+        seed, _ = build_memory(self.data, split="train")
+        seed_dir = Path(self.tmp.name) / f"seed-{uuid.uuid4().hex[:6]}"
+        seed.save(seed_dir)
+        folder = str(Path(self.tmp.name) / f"memory-{uuid.uuid4().hex[:6]}")
+
+        controller, incidents = build_local(self.data / "incidents.jsonl", memory=folder, seed_memory=str(seed_dir))
+        manager = RunManager(controller, SimulatedExecutor(self.data, delay_s=0))
+        app = create_app(manager, incidents)
+        self.assertEqual(len(self.store(manager)), len(seed))
+        self.assertTrue((Path(folder) / "store.json").exists())  # saved at once, not only after a run
+        query = next(r.incident_id for r in incidents.values() if seed.similar(r, k=1, min_score=0.85))
+
+        async def main():
+            async with self.client(app) as c:
+                self.assertEqual((await c.get(f"{API}/ready")).json()["memory"], len(seed))
+                run_id = (await c.post(f"{API}/runs", json={"incident_id": query})).json()["id"]
+                while manager.get(run_id).status not in TERMINAL:  # approve every stage it asks about
+                    await until(lambda: manager.get(run_id).status in TERMINAL or
+                                any(a.run_id == run_id and a.status == "pending" for a in manager.approvals.values()))
+                    for a in (await c.get(f"{API}/approvals", params={"status": "pending"})).json():
+                        await c.post(f"{API}/approvals/{a['id']}", json={
+                            "decision": "approve", "operator": "ravindu", "comment": "", "stage_hash": a["stage_hash"]})
+                    await asyncio.sleep(0.02)
+                events = parse_sse((await c.get(f"{API}/runs/{run_id}/events")).text)
+                found = [e["data"]["summary"]["similar_incidents"] for e in events
+                         if e["event"] == "call_finished" and "similar_incidents" in e["data"].get("summary", {})]
+                self.assertGreaterEqual(found[0], 1)  # the history agent recalled seeded incidents
+                self.assertIn("remembered", [e["event"] for e in events])
+
+        asyncio.run(main())
+        after = {e.incident_id: e for e in self.store(manager).experiences}
+        self.assertEqual(len(after), len(seed) + (query not in {e.incident_id for e in seed.experiences}))
+
+        # restart with the same seed: nothing doubled, and the outcome verified here is not replaced
+        again, _ = build_local(self.data / "incidents.jsonl", memory=folder, seed_memory=str(seed_dir))
+        kept = {e.incident_id: e for e in again.orchestrator.link.history_agent.store.experiences}
+        self.assertEqual(set(kept), set(after))
+        self.assertEqual(kept[query].recorded_at, after[query].recorded_at)
+
+    def test_a_seed_needs_a_memory_to_fill(self):
+        with self.assertRaises(ValueError):
+            build_local(self.data / "incidents.jsonl", seed_memory=str(Path(self.tmp.name) / "any"))
 
 
 if __name__ == "__main__":

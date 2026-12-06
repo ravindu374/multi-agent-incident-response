@@ -25,6 +25,8 @@ services:
       - --executor=simulated            # demo: health judged from the synthetic answer key
       - --data=data/synthetic/dev
       - --memory=/state/memory          # the history agent's memory, kept in the volume
+      - --seed-memory=models/memory     # at start, add the incidents it lacks from the memory learned on Windows
+                                        # (never replaces one, so the outcomes verified here are kept)
       - --durable=/state                # LangGraph checkpoints + runs, approvals, events, execution ledger
     ports:
       - "127.0.0.1:${SERVICE_PORT:-8000}:8000"   # this PC only, never the network (SERVICE_PORT=8001 if 8000 is busy)

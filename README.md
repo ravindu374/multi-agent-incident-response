@@ -320,6 +320,10 @@ optimizer and the policy agent are unchanged; LangGraph decides what runs next a
   every event are kept too (`service/store.py`, SQLite), so the feed replays as one unbroken sequence.
 - **No fix runs twice.** The execution ledger marks a stage "started" before the executor is called and "done"
   after. A resumed run that finds "started" without "done" does not run it again; the health check decides.
+- **The memory starts from what was learned.** The history agent's memory lives in the volume (`/state/memory`).
+  `--seed-memory models/memory` adds, at every start, the incidents it does not have yet from the memory built
+  on Windows (Block 6a). It never replaces one, so the outcomes verified in Docker are kept, and a restart adds
+  nothing twice. `/api/v1/ready` (`memory`) and the dashboard show how many incidents it remembers.
 
 LangGraph does not load on the Windows dev laptop (Windows Application Control blocks its compiled dependency
 `ormsgpack`), so the durable service runs in Docker, separate from the platform under test:

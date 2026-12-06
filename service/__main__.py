@@ -4,6 +4,8 @@
         --calibration models/conformal.json                                  # agents in this process
     ... --executor simulated --data data/synthetic/dev                       # the full loop on synthetic data
     ... --memory models/memory  (or postgres)                                # with the history agent
+    ... --memory state/memory --seed-memory models/memory                    # a fresh memory that starts
+                                                                             # from what was learned
     ... --link a2a                                                           # agents as A2A servers
 
 Then open http://127.0.0.1:8000/docs for the interactive API.
@@ -22,6 +24,9 @@ def main() -> int:
     p.add_argument("--link", choices=["local", "a2a"], default="local",
                    help="local: agents in this process; a2a: agents already serving (python -m agents serve)")
     p.add_argument("--memory", default=None, help="local link: the history agent's memory (a folder or 'postgres')")
+    p.add_argument("--seed-memory", default=None,
+                   help="with --memory: add the incidents it lacks from this memory learned earlier (e.g. "
+                        "models/memory) at start; never replaces one, so repeating it is safe")
     p.add_argument("--trust", choices=["local", "global", "off"], default="local")
     p.add_argument("--reasoner", choices=["rules", "ollama"], default="rules", help="local link: the agents' brain")
     p.add_argument("--executor", choices=["dryrun", "simulated"], default="dryrun",
@@ -50,13 +55,16 @@ def main() -> int:
 
         executor = SimulatedExecutor(args.data)
 
+    if args.seed_memory and (args.link != "local" or not args.memory):
+        p.error("--seed-memory needs --link local and --memory (the memory to fill)")
+
     prepare = None
     if args.link == "a2a":
         http = httpx.AsyncClient(timeout=180.0)
         controller, incidents, prepare = build_a2a(args.incidents, http, args.model, args.calibration)
     else:
         controller, incidents = build_local(args.incidents, args.model, args.calibration, args.memory, args.trust,
-                                            args.reasoner)
+                                            args.reasoner, seed_memory=args.seed_memory)
     if args.durable:
         try:
             from .durable import DurableRunManager
@@ -69,8 +77,10 @@ def main() -> int:
         manager = RunManager(controller, executor, approval_timeout_s=args.approval_timeout, prepare=prepare)
     app = create_app(manager, incidents)
     kept = f"survive restarts ({args.durable})" if args.durable else "live in memory (lost on restart)"
+    keeper = getattr(controller.orchestrator.link, "history_agent", None)
+    remembered = f" ({len(keeper.store)} past incidents)" if keeper is not None else ""
     print(f"incident service: {len(incidents)} incidents; agents {args.link}; executor: {manager.executor.name}; "
-          f"history {controller.history}; runs {kept}\n  API docs: http://{args.host}:{args.port}/docs")
+          f"history {controller.history}{remembered}; runs {kept}\n  API docs: http://{args.host}:{args.port}/docs")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 

@@ -10,7 +10,8 @@ import numpy as np
 from controller.checks import same_fix
 from controller.contracts import AlertIn, IncidentReport
 from controller.intake import extract
-from controller.memory import Experience, ExperienceStore, Feedback, HashingEmbedder, ProposalRecord, experience_from
+from controller.memory import (Experience, ExperienceStore, Feedback, HashingEmbedder, ProposalRecord,
+                               experience_from, fill_from)
 from controller.plan import ActionOutcome, ExecutionReport, RemediationPlan
 from controller.proposal import Proposal
 from oncall.feedback import simulated_feedback
@@ -221,6 +222,16 @@ class StoreTest(unittest.TestCase):
         self.store.add(remembered("lock1", LOCK.format(1), "2026-11-01T10:00:00+00:00", owner="security"))
         self.assertEqual(len(self.store), 3)
         self.assertEqual(next(e.owner for e in self.store.experiences if e.incident_id == "lock1"), "security")
+
+    def test_filling_from_a_seed_adds_only_what_is_missing(self):
+        self.store.add(remembered("lock1", LOCK.format(1), "2026-11-01T10:00:00+00:00", owner="security"))
+        seed = ExperienceStore()
+        seed.add(remembered("lock1", LOCK.format(1), "2026-11-01T10:00:00+00:00"))  # older verdict: not used
+        seed.add(remembered("disk9", DISK.format(9), "2026-11-05T10:00:00+00:00", owner="infra"))
+        self.assertEqual(fill_from(self.store, seed), 1)
+        self.assertEqual(len(self.store), 4)
+        self.assertEqual(next(e.owner for e in self.store.experiences if e.incident_id == "lock1"), "security")
+        self.assertEqual(fill_from(self.store, seed), 0)  # repeating it changes nothing
 
     def test_saved_and_loaded_it_finds_the_same_cases(self):
         with tempfile.TemporaryDirectory() as tmp:

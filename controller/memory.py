@@ -400,6 +400,19 @@ class ExperienceStore:
         return store
 
 
+def fill_from(store: ExperienceStore, seed: ExperienceStore) -> int:
+    """Add the seed's incidents that `store` does not hold yet; returns how many. Never replaces one: what the
+    store already has was verified after the seed was made. Safe to repeat (the second time adds nothing)."""
+    have = {e.incident_id for e in store.experiences}
+    added = 0
+    for e in seed.experiences:
+        if e.incident_id not in have:
+            store.add(e)  # embedded again by the store's own embedder
+            have.add(e.incident_id)
+            added += 1
+    return added
+
+
 def past_case(score: float, e: Experience) -> PastCase:
     """One remembered incident as the history agent hands it out (Block 6c)."""
     return PastCase(incident_id=e.incident_id, similarity=round(score, 3), opened_at=e.opened_at, alerts=e.alerts,

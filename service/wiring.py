@@ -29,12 +29,17 @@ def classifier_and_calibrator(model: Path | None, calibration: Path | None):
 
 def build_local(incidents: Path, model: Path | None = None, calibration: Path | None = None,
                 memory: str | None = None, trust: str = "local", reasoner: str = "rules",
-                ollama_model: str | None = None) -> tuple[Controller, dict[str, IncidentReport]]:
-    """Every agent in this process, reading the evidence recorded with the incidents (no servers to start)."""
+                ollama_model: str | None = None, seed_memory: str | None = None
+                ) -> tuple[Controller, dict[str, IncidentReport]]:
+    """Every agent in this process, reading the evidence recorded with the incidents (no servers to start).
+    seed_memory: a memory learned earlier (e.g. models/memory); the incidents `memory` lacks are added from it
+    at start, so a fresh memory (a new Docker volume) begins with what the agents already learned."""
     from agents.history_agent import HistoryAgent
     from agents.local import LocalLink, local_agents
     from agents.tools import RecordedEvidence
 
+    if seed_memory and not memory:
+        raise ValueError("seed_memory needs memory (the memory to fill)")
     classifier, calibrator = classifier_and_calibrator(model, calibration)
     registry = AgentRegistry(clock=lambda: 0.0)  # in-process agents are always alive
     for card in default_pool():
@@ -42,10 +47,20 @@ def build_local(incidents: Path, model: Path | None = None, calibration: Path | 
     agents = local_agents(RecordedEvidence.from_incidents_file(incidents), reasoner, ollama_model)
     keeper = None
     if memory:
+        from controller.memory import fill_from
         from controller.memory_pg import is_database, open_store
 
-        keeper = HistoryAgent(next(c for c in default_pool() if c.name == "history"), open_store(memory), trust=trust,
-                              path=None if is_database(memory) else Path(memory))
+        store = open_store(memory)
+        path = None if is_database(memory) else Path(memory)
+        if seed_memory:
+            seed = open_store(seed_memory, must_exist=True)
+            try:
+                if fill_from(store, seed) and path is not None:
+                    store.save(path)
+            finally:
+                if hasattr(seed, "close"):
+                    seed.close()
+        keeper = HistoryAgent(next(c for c in default_pool() if c.name == "history"), store, trust=trust, path=path)
     controller = Controller(Router(classifier, registry, calibrator), LocalLink(agents, history=keeper),
                             OrchestratorPolicy(), OptimizerPolicy(), history="on" if keeper else "off")
     return controller, {r.incident_id: r for r in load_incidents(incidents)}

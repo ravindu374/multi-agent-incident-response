@@ -1,7 +1,7 @@
 """Block 7a - The HTTP API (FastAPI) in front of the run manager. Interactive docs: /docs (OpenAPI).
 
     GET  /api/v1/health                    the process is up
-    GET  /api/v1/ready                     executor, history mode, live agents
+    GET  /api/v1/ready                     executor, history mode + memory size, live agents
     GET  /api/v1/incidents                 incidents this service can run (alerts and title only)
     POST /api/v1/runs                      start a run for an incident -> 202
     GET  /api/v1/runs                      runs, newest first (filter: status)
@@ -120,7 +120,9 @@ def create_app(manager: RunManager, incidents: dict[str, IncidentReport] | None 
         registry = manager.controller.registry
         alive = [a for a in registry.agents() if registry.check(a) is None or registry.profile(a).role in
                  ("policy", "history")]
+        keeper = getattr(manager.controller.orchestrator.link, "history_agent", None)  # in-process only
         return {"ready": True, "executor": manager.executor.name, "history": manager.controller.history,
+                "memory": len(keeper.store) if keeper is not None else None,  # past incidents it can recall
                 "durable": getattr(manager, "durable", False),
                 "agents": len(registry.agents()), "agents_available": len(alive), "incidents": len(incidents)}
 
