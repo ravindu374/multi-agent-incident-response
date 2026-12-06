@@ -21,8 +21,8 @@ try:
     from service.durable import DurableRunManager
 
     LANGGRAPH, WHY = True, ""
-except ImportError as e:  # the Windows laptop
-    LANGGRAPH, WHY = False, f"LangGraph does not load here ({e}); run these in Docker"
+except ImportError as e:  # the Windows laptop (LangGraph blocked) or Python < 3.11
+    LANGGRAPH, WHY = False, f"durable runs are unavailable here ({e}); run these in Docker"
 
 
 class Opening:

@@ -20,18 +20,27 @@ What that buys:
 Runs, approvals and events are kept in state_dir/runs.sqlite, so the API and the dashboard see them after
 a restart. LangGraph cannot load on the Windows dev laptop (Windows Application Control blocks its compiled
 dependency ormsgpack), so this runs in Docker (docker-compose.app.yml).
+
+Needs Python 3.11+: before 3.11 asyncio cannot hand a context to a task, so LangGraph cannot give an async node
+its run context and interrupt() in the approve node fails ("Called get_config outside of a runnable context").
 """
 from __future__ import annotations
 
-import asyncio
-import uuid
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, TypedDict
+import sys
 
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
-from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command, interrupt
+if sys.version_info < (3, 11):
+    raise ImportError("durable runs need Python 3.11+ (LangGraph's interrupt() cannot find its run context in an "
+                      f"async node on Python {sys.version_info.major}.{sys.version_info.minor})")
+
+import asyncio  # noqa: E402  (after the version check, on purpose)
+import uuid  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Any, TypedDict  # noqa: E402
+
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver  # noqa: E402
+from langgraph.graph import END, START, StateGraph  # noqa: E402
+from langgraph.types import Command, interrupt  # noqa: E402
 
 from controller.contracts import IncidentReport
 from controller.events import listening

@@ -329,8 +329,10 @@ optimizer and the policy agent are unchanged; LangGraph decides what runs next a
   on Windows (Block 6a). It never replaces one, so the outcomes verified in Docker are kept, and a restart adds
   nothing twice. `/api/v1/ready` (`memory`) and the dashboard show how many incidents it remembers.
 
-LangGraph does not load on the Windows dev laptop (Windows Application Control blocks its compiled dependency
-`ormsgpack`), so the durable service runs in Docker, separate from the platform under test:
+Durable runs need **Python 3.11+**: before 3.11 asyncio cannot hand a context to a task, so LangGraph cannot
+give an async node its run context and `interrupt()` fails (CI's 3.10 job found this). LangGraph does not load
+on the Windows dev laptop either (Windows Application Control blocks its compiled dependency `ormsgpack`), so
+the durable service runs in Docker (Python 3.11), separate from the platform under test:
 
 ```bash
 docker compose -f docker-compose.app.yml up --build -d     # http://127.0.0.1:8000/docs  (SERVICE_PORT=8001 if busy)
@@ -349,7 +351,7 @@ the service keeps runs in memory; `/api/v1/ready` and the dashboard say which.
 
 - **Python tests** on 3.10 (the laptop's version) and 3.12, with the versions the image pins, a throwaway
   PostgreSQL 18 for the memory tests and LangGraph for the durable-run tests: the parts the Windows laptop
-  skips.
+  skips. The durable-run tests need 3.11+, so they run in the 3.12 job (and in the image) and skip on 3.10.
 - **Service image + restart smoke test** (`docker/smoke.py`): builds the image, starts the durable service on a
   small synthetic dataset, lets a low-risk incident resolve by itself, then restarts the container while a
   high-risk fix waits for approval. The same approval must still be waiting, the memory must survive, and

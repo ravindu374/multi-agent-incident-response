@@ -23,7 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.10", "3.12"]   # the laptop's version (the floor) and a newer one; the image is 3.11
+        # the laptop's version (the floor; durable-run tests skip: they need 3.11+) and a newer one; image: 3.11
+        python: ["3.10", "3.12"]
     services:
       postgres:   # a throwaway database for the PostgreSQL memory tests (tests/test_memory_pg.py)
         image: postgres:18

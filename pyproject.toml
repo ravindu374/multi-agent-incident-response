@@ -26,7 +26,8 @@ service = ["fastapi>=0.115,<1", "uvicorn>=0.30"]
 # durable runs (service/durable.py): the workflow as a LangGraph graph, checkpointed in SQLite. LangGraph's
 # compiled dependency ormsgpack is blocked by Windows Application Control on the dev laptop, so this runs in
 # Docker (docker-compose.app.yml); without it the service falls back to in-process (non-durable) runs.
-durable = ["langgraph>=1.0,<2", "langgraph-checkpoint-sqlite>=3,<4"]
+# Python 3.11+ only: before 3.11 LangGraph cannot pass its run context to async nodes, so interrupt() fails.
+durable = ["langgraph>=1.0,<2; python_version >= '3.11'", "langgraph-checkpoint-sqlite>=3,<4; python_version >= '3.11'"]
 
 [project.scripts]
 oncall = "oncall.cli:main"

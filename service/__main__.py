@@ -34,8 +34,8 @@ def main() -> int:
     p.add_argument("--data", type=Path, default=None, help="--executor simulated: the dataset with ground truth")
     p.add_argument("--approval-timeout", type=float, default=1800.0, help="seconds before an approval request expires")
     p.add_argument("--durable", type=Path, default=None,
-                   help="keep runs across restarts in this folder (LangGraph checkpoints + SQLite); needs LangGraph, "
-                        "which runs in Docker (docker-compose.app.yml)")
+                   help="keep runs across restarts in this folder (LangGraph checkpoints + SQLite); needs LangGraph and "
+                        "Python 3.11+, which the Docker image has (docker-compose.app.yml)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
     args = p.parse_args()
@@ -69,8 +69,8 @@ def main() -> int:
         try:
             from .durable import DurableRunManager
         except ImportError as e:
-            p.error(f"--durable needs LangGraph ({e}). On the Windows laptop Windows Application Control blocks it: "
-                    "run the service in Docker (docker compose -f docker-compose.app.yml up)")
+            p.error(f"--durable is unavailable here ({e}). Run the service in Docker, which has Python 3.11 and "
+                    "LangGraph: docker compose -f docker-compose.app.yml up")
         manager = DurableRunManager(controller, executor, state_dir=args.durable,
                                     approval_timeout_s=args.approval_timeout, prepare=prepare)
     else:
