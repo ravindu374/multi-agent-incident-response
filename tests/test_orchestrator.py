@@ -64,6 +64,21 @@ class Flaky:
         return await self.inner.review(card, task)
 
 
+class Delayed:
+    """A link where some agents answer late (slow I/O: an MCP server, the network, an LLM)."""
+
+    def __init__(self, inner, investigate: dict[str, float] | None = None, review: dict[str, float] | None = None):
+        self.inner, self.delays = inner, {"investigate": investigate or {}, "review": review or {}}
+
+    async def investigate(self, card, task):
+        await asyncio.sleep(self.delays["investigate"].get(card.name, 0.0))
+        return await self.inner.investigate(card, task)
+
+    async def review(self, card, task):
+        await asyncio.sleep(self.delays["review"].get(card.name, 0.0))
+        return await self.inner.review(card, task)
+
+
 class OrchestratorCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -169,6 +184,27 @@ class RoundsTest(OrchestratorCase):
         d, _ = self.deliberate(self.report("D5"), FixedClassifier(infra=0.50, data=0.45), OrchestratorPolicy(cross_check="never"))
         self.assertEqual(d.reviews, [])
         self.assertTrue(all(c.kind == "investigate" for c in d.calls))
+
+
+class OrderTest(OrchestratorCase):
+    def test_answers_keep_the_order_asked_whoever_finishes_first(self):
+        # Found in Block 9a: over MCP, answers finished in a varying order, later steps broke ties by it,
+        # and one evaluation number moved between runs. The lists now follow the order the agents were asked.
+        report, classifier = self.report("D5"), FixedClassifier(infra=0.50, data=0.45)
+        quick, _ = self.deliberate(report, classifier)
+        first = quick.proposals[0].agent_id
+        self.assertGreaterEqual(len(quick.reviews), 2)
+        first_reviewer = quick.reviews[0].reviewer
+        slow, _ = self.deliberate(report, classifier, link=Delayed(LocalLink(local_agents(self.evidence)),
+                                                                   investigate={first: 0.2},
+                                                                   review={first_reviewer: 0.2}))
+        self.assertEqual([p.agent_id for p in slow.proposals], [p.agent_id for p in quick.proposals])
+        self.assertEqual([(r.reviewer, r.claim_agent) for r in slow.reviews],
+                         [(r.reviewer, r.claim_agent) for r in quick.reviews])
+        # calls are recorded in finishing order: the delayed ones really did finish last
+        investigated = [c.agent_id for c in slow.calls if c.kind == "investigate"][:slow.first_round]
+        reviewed = [c.agent_id for c in slow.calls if c.kind == "review"]
+        self.assertEqual((investigated[-1], reviewed[-1]), (first, first_reviewer))
 
 
 class OverA2ATest(OrchestratorCase):

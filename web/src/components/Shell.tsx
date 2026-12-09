@@ -1,27 +1,32 @@
 "use client";
 
 import clsx from "clsx";
-import { Bot, LayoutDashboard, ShieldCheck } from "lucide-react";
+import { Bot, LayoutDashboard, Power, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { api, API_URL, type Ready } from "@/lib/api";
+import { api, API_URL, type Ready, type SwitchMode } from "@/lib/api";
+import { SWITCH } from "@/lib/format";
 
 import { FeedProvider, useFeed } from "./Feed";
+import { Notices } from "./Notices";
 
 const NAV = [
   { href: "/", label: "Operations", icon: LayoutDashboard },
   { href: "/approvals", label: "Approvals", icon: ShieldCheck },
   { href: "/agents", label: "Agents", icon: Bot },
+  { href: "/gateway", label: "Gateway", icon: Power },
 ];
 
 function Nav() {
   const path = usePathname();
   const { tick } = useFeed();
   const [pending, setPending] = useState(0);
+  const [mode, setMode] = useState<SwitchMode | null>(null);
   useEffect(() => {
     api.approvals("pending").then((a) => setPending(a.length)).catch(() => setPending(0));
+    api.ready().then((r) => setMode(r.gateway)).catch(() => setMode(null));
   }, [tick]);
   return (
     <nav className="flex gap-1 md:flex-col">
@@ -37,6 +42,11 @@ function Nav() {
             <span>{label}</span>
             {href === "/approvals" && pending > 0 && (
               <span className="ml-auto rounded-full bg-amber-500 px-1.5 text-xs font-semibold text-white">{pending}</span>
+            )}
+            {href === "/gateway" && mode && mode !== "on" && (
+              <span className={clsx("ml-auto rounded-full px-1.5 text-xs font-semibold", SWITCH[mode].className)}>
+                {SWITCH[mode].label.toLowerCase()}
+              </span>
             )}
           </Link>
         );
@@ -67,6 +77,7 @@ function ServiceStatus() {
       {ready && !down && (
         <>
           <div>executor: {ready.executor}</div>
+          {ready.gateway && <div>kill switch: {SWITCH[ready.gateway].label.toLowerCase()}</div>}
           <div>
             history agent: {ready.history}
             {ready.memory != null && ` · remembers ${ready.memory} incident${ready.memory === 1 ? "" : "s"}`}
@@ -93,6 +104,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </aside>
         <main className="min-w-0 px-4 py-6 md:px-8">{children}</main>
       </div>
+      <Notices />
     </FeedProvider>
   );
 }

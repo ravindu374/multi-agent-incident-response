@@ -35,6 +35,27 @@ DOMAIN_TOOLS: dict[str, dict[str, str]] = {
                  "failed_logins": "security.failed_logins_by_ip"},
 }
 SHARED_TOOLS = ("incident_logs", "job_runs")  # every agent can read the incident itself
+# What each tool returns, in one sentence: published by the MCP evidence servers (mcp_servers/evidence.py)
+# and shown to an LLM that picks its own tools (agents/reasoners/ollama.py, tool_choice="llm").
+TOOL_DESCRIPTIONS: dict[str, str] = {
+    "probe_paths": "Latency (p50 ms) and errors on each network path to the orders API and the warehouse, "
+                   "primary and secondary routes.",
+    "active_queries": "Sessions in the Postgres warehouse: pid, user, application, client address, state, "
+                      "wait type, how long it has run, and its SQL.",
+    "locks": "Locks in the warehouse: which pid holds or waits for which table, in which mode, and which "
+             "pids block it.",
+    "dbt_failures": "The dbt transform's latest failed models, with their error messages.",
+    "connections_by_app": "Open warehouse connections per application name.",
+    "source_sample": "The field names the orders API sends now (to spot a renamed or missing field).",
+    "container_stats": "Each container's status, CPU %, memory and memory limit, restarts and OOM kills.",
+    "top_processes": "The busiest processes inside each container: pid, CPU % and command.",
+    "disk_usage": "Disk use of each container's mounts, with the largest files.",
+    "recent_changes": "Recent configuration and deployment changes, per component.",
+    "db_client_origins": "Who is connected to the warehouse: user, application, client IP and number of sessions.",
+    "failed_logins": "Failed warehouse logins per client IP.",
+    "incident_logs": "The recent log lines of each platform component around this incident.",
+    "job_runs": "The latest runs of the scheduled jobs (ingest, transform): status, time and error.",
+}
 # Agents that serve the controller instead of investigating: the policy agent checks plans, the history
 # agent (Block 6c) remembers verified incidents and finds similar ones.
 SERVICE_ROLES = ("policy", "history")

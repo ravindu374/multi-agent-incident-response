@@ -1,4 +1,4 @@
-import type { PlannedAction, RunEvent, RunStatus } from "./api";
+import type { PlannedAction, RunEvent, RunStatus, SwitchMode } from "./api";
 
 export const DOMAIN_COLOR: Record<string, string> = {
   network: "#257de0",
@@ -18,6 +18,34 @@ export const STATUS: Record<RunStatus, { label: string; className: string }> = {
   planned: { label: "Planned (dry run)", className: "bg-slate-500/15 text-slate-600 dark:text-slate-300" },
   failed: { label: "Failed", className: "bg-rose-500/15 text-rose-700 dark:text-rose-300" },
   cancelled: { label: "Cancelled", className: "bg-slate-500/15 text-slate-600 dark:text-slate-300" },
+};
+
+/** The execution gateway's kill switch, in words. */
+export const SWITCH: Record<SwitchMode, { label: string; help: string; className: string; tone: Tone }> = {
+  on: {
+    label: "On",
+    help: "Fixes that earned it run on their own; everything else waits for a person.",
+    className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+    tone: "good",
+  },
+  pause: {
+    label: "Paused",
+    help: "Nothing runs on its own: every fix waits for a person's yes.",
+    className: "bg-amber-500/20 text-amber-800 dark:text-amber-300",
+    tone: "warn",
+  },
+  freeze: {
+    label: "Frozen",
+    help: "Nothing runs at all, not even a fix a person approved.",
+    className: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+    tone: "bad",
+  },
+};
+
+const SWITCH_VERB: Record<SwitchMode, string> = {
+  on: "switched automatic fixes back on",
+  pause: "paused automatic fixes",
+  freeze: "froze the execution gateway",
 };
 
 export const RISK_CLASS: Record<string, string> = {
@@ -143,7 +171,22 @@ export function describe(e: RunEvent): { text: string; detail?: string; tone: To
         tone: d.decision === "approved" ? "good" : "bad",
       };
     case "stage_started":
-      return { text: `Running stage ${d.stage}`, detail: (d.actions as string[]).join("; "), tone: "info" };
+      return {
+        text: d.by === "automatic" ? `Running stage ${d.stage} on its own (earned automation)`
+          : d.by ? `Running stage ${d.stage}, approved by ${d.by}` : `Running stage ${d.stage}`,
+        detail: (d.actions as string[]).join("; "),
+        tone: "info",
+      };
+    case "gateway_refused":
+      return {
+        text: `Execution gateway said no to stage ${d.stage} (${d.check}); ${d.then}`,
+        detail: (d.reasons as string[]).join("; "),
+        tone: "warn",
+      };
+    case "kill_switch": {
+      const mode = d.mode as SwitchMode;
+      return { text: `${d.operator} ${SWITCH_VERB[mode] ?? `set the kill switch to ${mode}`}`, detail: d.note, tone: SWITCH[mode]?.tone ?? "warn" };
+    }
     case "stage_finished":
       return {
         text: `Stage ${d.stage} done: ${d.healthy === true ? "health checks pass" : d.healthy === false ? "still broken" : "not verified (dry run)"}`,

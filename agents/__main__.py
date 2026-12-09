@@ -20,10 +20,11 @@ from controller.proposal import InvestigationTask, Proposal
 from .history_agent import HistoryAgent
 from .policy_agent import PolicyAgent
 from .reasoners import ReasonerFailed
-from .reasoners.ollama import OllamaReasoner
+from .local import evidence_for
+from .reasoners.ollama import TOOL_CHOICES, OllamaReasoner
 from .reasoners.rules import RuleReasoner
 from .specialist import SpecialistAgent
-from .tools import RecordedEvidence
+from .tools import EVIDENCE_KINDS, close_evidence, open_evidence
 
 INVESTIGATORS = [c.name for c in default_pool() if c.routing_profile().role not in SERVICE_ROLES]
 SERVED = [c.name for c in default_pool()]  # the investigators + the policy and history agents
@@ -53,12 +54,15 @@ def pick(incidents: Path, ids: str | None, limit: int):
 
 
 def build_agents(names: list[str], incidents: Path, reasoner_name: str, model: str | None,
-                 allowed: list[str] = INVESTIGATORS, memory: str | None = None, trust: str = "local") -> list:
+                 allowed: list[str] = INVESTIGATORS, memory: str | None = None, trust: str = "local",
+                 evidence_kind: str = "recorded", tool_choice: str = "all") -> tuple[list, object]:
+    """The agents, and their evidence source (close it with close_evidence when done)."""
     cards = {c.name: c for c in default_pool()}
     unknown = [n for n in names if n not in cards or n not in allowed]
     if unknown:
         raise SystemExit(f"unknown agent(s) {unknown}; choose from {allowed}")
-    evidence = RecordedEvidence.from_incidents_file(incidents)
+    needed = [t for n in names for t in cards[n].routing_profile().tools]
+    evidence = open_evidence(evidence_kind, incidents, tools=needed) if needed else None
     agents = []
     for name in names:
         role = cards[name].routing_profile().role
@@ -72,20 +76,26 @@ def build_agents(names: list[str], incidents: Path, reasoner_name: str, model: s
             path = Path(memory) if memory and not is_database(memory) else None
             agents.append(HistoryAgent(cards[name], store, trust=trust, path=path))
             continue
-        reasoner = OllamaReasoner(model=model) if reasoner_name == "ollama" else RuleReasoner()
-        agents.append(SpecialistAgent(cards[name], reasoner, evidence))
-    return agents
+        reasoner = (OllamaReasoner(model=model, tool_choice=tool_choice) if reasoner_name == "ollama"
+                    else RuleReasoner())
+        agents.append(SpecialistAgent(cards[name], reasoner, evidence_for(cards[name], evidence)))
+    return agents, evidence
 
 
 def cmd_investigate(args) -> int:
-    agent = build_agents([args.agent], args.incidents, args.reasoner, args.model)[0]
+    agents, evidence = build_agents([args.agent], args.incidents, args.reasoner, args.model,
+                                    evidence_kind=args.evidence, tool_choice=args.tool_choice)
+    agent = agents[0]
     domain = args.domain or agent.profile.domains[0]
-    for report in pick(args.incidents, args.incident, args.limit):
-        try:
-            print_proposal(agent.handle(InvestigationTask(incident=report, domain=domain,
-                                                          must_propose=args.must_propose)))
-        except ReasonerFailed as e:  # over A2A this is a failed task; the controller asks a fallback agent
-            print(f"{report.incident_id}  {agent.agent_id} FAILED: {e}\n")
+    try:
+        for report in pick(args.incidents, args.incident, args.limit):
+            try:
+                print_proposal(agent.handle(InvestigationTask(incident=report, domain=domain,
+                                                              must_propose=args.must_propose)))
+            except ReasonerFailed as e:  # over A2A this is a failed task; the controller asks a fallback agent
+                print(f"{report.incident_id}  {agent.agent_id} FAILED: {e}\n")
+    finally:
+        close_evidence(evidence)
     return 0
 
 
@@ -93,9 +103,11 @@ def cmd_serve(args) -> int:
     from .server import port_of, serve
 
     names = args.agents.split(",") if args.agents else SERVED
-    agents = build_agents(names, args.incidents, args.reasoner, args.model, allowed=SERVED, memory=args.memory,
-                          trust=args.trust)
-    print(f"serving {len(agents)} A2A agent(s) with the {args.reasoner} reasoner (Ctrl+C to stop):")
+    agents, evidence = build_agents(names, args.incidents, args.reasoner, args.model, allowed=SERVED,
+                                    memory=args.memory, trust=args.trust, evidence_kind=args.evidence,
+                                    tool_choice=args.tool_choice)
+    print(f"serving {len(agents)} A2A agent(s) with the {args.reasoner} reasoner, evidence {args.evidence} "
+          "(Ctrl+C to stop):")
     for a in agents:
         extra = ""
         if isinstance(a, HistoryAgent):
@@ -107,6 +119,8 @@ def cmd_serve(args) -> int:
         asyncio.run(serve(agents, host=args.host))
     except KeyboardInterrupt:
         print("stopped")
+    finally:
+        close_evidence(evidence)
     return 0
 
 
@@ -182,6 +196,10 @@ def main() -> int:
         sp = sub.choices[name]
         sp.add_argument("--reasoner", choices=["rules", "ollama"], default="rules")
         sp.add_argument("--model", default=None, help="override the Ollama model from the agent card")
+        sp.add_argument("--evidence", choices=EVIDENCE_KINDS, default="recorded",
+                        help="where the agents' tools read: in this process, or MCP evidence servers (stdio)")
+        sp.add_argument("--tool-choice", choices=TOOL_CHOICES, default="all",
+                        help="ollama: read every tool of the domain (all), or let the model pick (llm)")
 
     args = parser.parse_args()
     return args.func(args)

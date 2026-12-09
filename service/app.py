@@ -13,6 +13,9 @@
     GET  /api/v1/events                    live steps of every run (SSE), for the dashboard
     GET  /api/v1/agents                    the agent pool: role, tier, model, live state
     GET  /api/v1/stats                     counts and times for the dashboard tiles
+    GET  /api/v1/gateway                   the execution gateway: kill switch, what may run alone, never-touch list
+    GET  /api/v1/gateway/audit             its audit log (newest first; filter: run_id) and whether the chain holds
+    POST /api/v1/gateway/switch            on / pause / freeze (sent to the gateway as a signed order)
 
 SSE is one-way (server -> browser), which is all a live feed needs; decisions go back as ordinary POSTs.
 """
@@ -58,6 +61,15 @@ class Decision(BaseModel):
     operator: str = Field(min_length=1, max_length=80)
     stage_hash: str = Field(min_length=1, description="the stage_hash of the actions you approve (from the request)")
     comment: str = Field(default="", max_length=1000)
+
+
+class SwitchRequest(BaseModel):
+    model_config = {"json_schema_extra": {"examples": [{"mode": "pause", "operator": "ravindu",
+                                                        "note": "looking into the ingest job"}]}}
+
+    mode: Literal["on", "pause", "freeze"]
+    operator: str = Field(min_length=1, max_length=80)
+    note: str = Field(default="", max_length=300)
 
 
 class IncidentItem(BaseModel):
@@ -121,7 +133,9 @@ def create_app(manager: RunManager, incidents: dict[str, IncidentReport] | None 
         alive = [a for a in registry.agents() if registry.check(a) is None or registry.profile(a).role in
                  ("policy", "history")]
         keeper = getattr(manager.controller.orchestrator.link, "history_agent", None)  # in-process only
+        switch = (getattr(manager.executor, "status", None) or {}).get("switch") or {}
         return {"ready": True, "executor": manager.executor.name, "history": manager.controller.history,
+                "gateway": switch.get("mode"),  # the kill switch, when stages go through the gateway
                 "memory": len(keeper.store) if keeper is not None else None,  # past incidents it can recall
                 "durable": getattr(manager, "durable", False),
                 "agents": len(registry.agents()), "agents_available": len(alive), "incidents": len(incidents)}
@@ -209,6 +223,34 @@ def create_app(manager: RunManager, incidents: dict[str, IncidentReport] | None 
     @api.get("/stats")
     async def stats():
         return manager.stats()
+
+    def gateway():
+        executor = manager.executor
+        if not hasattr(executor, "set_switch"):
+            raise HTTPException(404, "this service runs without the execution gateway (--executor gateway)")
+        return executor
+
+    async def asked(call):
+        try:
+            return await call
+        except ConnectionError as e:  # the gateway is down or unreachable
+            raise HTTPException(503, f"the execution gateway did not answer: {e}") from e
+
+    @api.get("/gateway")
+    async def gateway_status():
+        return await asked(gateway().refresh())
+
+    @api.get("/gateway/audit")
+    async def gateway_audit(limit: int = Query(50, ge=1, le=200), run_id: str | None = None):
+        return await asked(gateway().audit(limit, run_id))
+
+    @api.post("/gateway/switch")
+    async def gateway_switch(body: SwitchRequest):
+        result = await asked(gateway().set_switch(body.mode, body.operator, body.note))
+        if not result.get("changed"):
+            raise HTTPException(409, result.get("reason") or "the gateway did not take the order")
+        manager.feed.publish("-", "kill_switch", {"mode": body.mode, "operator": body.operator, "note": body.note})
+        return result
 
     @app.middleware("http")
     async def location_header(request: Request, call_next):

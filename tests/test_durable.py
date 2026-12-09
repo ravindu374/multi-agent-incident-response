@@ -15,6 +15,7 @@ from oncall.sim_executor import SimulatedExecutor
 from service.app import create_app
 from service.runs import DryRunExecutor
 from service.wiring import build_local
+from tests import test_gateway as gw
 from tests import test_service as base
 
 try:
@@ -77,7 +78,7 @@ class StuckExecutor(SimulatedExecutor):
         super().__init__(*args, **kwargs)
         self.calls, self.hang = 0, True
 
-    async def run_stage(self, run, report, stage, actions):
+    async def run_stage(self, run, report, stage, actions, grant=None):
         self.calls += 1
         self.ran.setdefault(run.id, []).extend(actions)  # the change took effect on the platform
         if self.hang:
@@ -162,6 +163,25 @@ class RestartTest(base.ServiceCase):
             await b.close()
 
         asyncio.run(main())
+
+
+
+class DurableGatewayMixin:
+    """Block 9b: the gateway tests again, on durable runs (an automatic stage the gateway would refuse goes to
+    the approve node; a person's approval becomes a person's ticket)."""
+
+    def manager_for(self, controller, executor, timeout):
+        return DurableRunManager(controller, executor, state_dir=Path(self.tmp.name) / f"state-{uuid.uuid4().hex[:6]}",
+                                 approval_timeout_s=timeout)
+
+    @staticmethod
+    def client(app):
+        return Opening(app)
+
+
+@unittest.skipUnless(LANGGRAPH and gw.MCP, WHY or "the MCP SDK is not installed")
+class DurableGatewayServiceTest(DurableGatewayMixin, gw.GatewayServiceTest):
+    pass
 
 
 if __name__ == "__main__":

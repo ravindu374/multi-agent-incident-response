@@ -193,12 +193,63 @@ export interface IncidentItem {
 export interface Ready {
   ready: boolean;
   executor: string;
+  gateway: SwitchMode | null; // the kill switch, when every stage goes through the execution gateway
   history: string;
   memory: number | null; // past incidents the history agent can recall (null: agents run as A2A servers)
   durable: boolean;
   agents: number;
   agents_available: number;
   incidents: number;
+}
+
+export type SwitchMode = "on" | "pause" | "freeze";
+
+export interface GatewaySwitch {
+  mode: SwitchMode;
+  by: string | null;
+  at: string | null;
+  note: string;
+}
+
+/** The execution gateway (mcp_servers/gateway.py): what it lets run, and the switch that stops it. */
+export interface GatewayStatus {
+  backend: string;
+  can_change: boolean;
+  switch: GatewaySwitch;
+  speed_limit: { window_s: number; max_automatic: number; max_per_target: number };
+  earned_automation: string[]; // kinds of fix that earned the right to run without a person
+  automation_source: string;
+  protected: string[]; // what it never touches, whoever asks
+  counts: { stages_run: number; stages_refused: number; audit_entries: number };
+}
+
+export interface AuditEntry {
+  seq: number;
+  at: string;
+  tool: string; // execute_stage | set_kill_switch
+  allowed: boolean;
+  check: string; // the check that decided ("all checks passed", "kill switch", "ticket", ...)
+  reasons: string[];
+  run_id: string | null;
+  incident_id?: string;
+  stage?: number;
+  actions?: string[];
+  ticket?: "person" | "policy" | null;
+  operator: string | null;
+  healthy?: boolean | null;
+  mode?: SwitchMode;
+}
+
+export interface AuditLog {
+  chain_intact: boolean; // every entry still hashes to the next: nothing was changed or removed
+  first_broken: number | null;
+  entries: AuditEntry[]; // newest first
+}
+
+export interface SwitchResult {
+  changed: boolean;
+  switch: GatewaySwitch;
+  reason: string;
 }
 
 export interface Page<T> {
@@ -243,11 +294,17 @@ export const api = {
   approvals: (status?: string) => call<Approval[]>(`/approvals${status ? `?status=${status}` : ""}`),
   decide: (id: string, body: { decision: "approve" | "reject"; operator: string; stage_hash: string; comment: string }) =>
     call<Approval>(`/approvals/${id}`, { method: "POST", body: JSON.stringify(body) }),
+  gateway: () => call<GatewayStatus>("/gateway"),
+  gatewayAudit: (limit = 50, runId?: string) =>
+    call<AuditLog>(`/gateway/audit?limit=${limit}${runId ? `&run_id=${encodeURIComponent(runId)}` : ""}`),
+  // the service turns this into an order signed with the gateway's key; the gateway checks it and writes it down
+  setSwitch: (body: { mode: SwitchMode; operator: string; note: string }) =>
+    call<SwitchResult>("/gateway/switch", { method: "POST", body: JSON.stringify(body) }),
 };
 
 // Every event name the service streams (EventSource needs one listener per named event).
 export const EVENT_NAMES = [
   "run_created", "status", "history", "call_started", "call_finished", "routed", "plan", "second_look",
   "escalation", "pointer", "decided", "approval_requested", "approval_decided", "stage_started",
-  "stage_finished", "stage_interrupted", "remembered", "recovered", "finished",
+  "stage_finished", "stage_interrupted", "remembered", "recovered", "finished", "gateway_refused", "kill_switch",
 ] as const;

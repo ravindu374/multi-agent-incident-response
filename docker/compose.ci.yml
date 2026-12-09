@@ -1,0 +1,20 @@
+# The smoke test's setup (CI, or a rehearsal on the laptop), on top of docker-compose.app.yml:
+# no trained model (models/ is not in git: the rules classifier) and an empty memory.
+#
+#   A2A_DATA=./ci-data IMAGE_TAG=ci docker compose -p smoke -f docker-compose.app.yml -f docker/compose.ci.yml up -d --wait
+#   python docker/smoke.py --url http://127.0.0.1:8000 --data ci-data/synthetic/dev --project smoke
+services:
+  service:
+    command:
+      - python
+      - -m
+      - service
+      - --host=0.0.0.0
+      - --port=8000
+      - --incidents=data/synthetic/dev/incidents.jsonl
+      - --evidence=mcp
+      - --evidence-url=http://evidence:8100/mcp
+      - --executor=gateway
+      - --gateway-url=http://gateway:8200/mcp
+      - --memory=/state/memory
+      - --durable=/state

@@ -8,6 +8,8 @@ and only that verified report feeds the learner (Block 6). See docs/HANDOVER.md.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
 from itertools import product
 from typing import Any, Literal
@@ -152,6 +154,14 @@ class PlannedAction(BaseModel):
         if RISK_ORDER[self.risk] < RISK_ORDER[spec.risk]:
             raise ValueError(f"risk of {self.intent} cannot be below {spec.risk}")
         return self
+
+
+def stage_hash(actions: list[PlannedAction]) -> str:
+    """A fingerprint of exactly what a stage will do (intent, target, params of each action). An approval and
+    an execution ticket hold only for these actions: change one and the fingerprint no longer matches."""
+    body = json.dumps([{"intent": a.intent, "target": a.target, "params": a.params} for a in actions],
+                      sort_keys=True, default=str)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
 
 
 class PolicyDecision(BaseModel):

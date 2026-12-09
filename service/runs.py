@@ -15,6 +15,12 @@ An approval is bound to its stage's exact actions (stage_hash): a decision sent 
 plan changed, or the page was stale) is refused. A request nobody answers within `approval_timeout_s`
 expires, and that stage does not run.
 
+Every stage carries a Grant: who allowed it (a person's approval, or the policy agent for an automatic
+stage). An executor behind the MCP execution gateway (service/gateway_executor.py) turns it into a signed
+ticket, and the gateway may still refuse (StageRefused). Before an automatic stage, an executor that can
+preview asks the gateway first: if only a person's yes is missing (automatic fixes paused, the speed limit,
+a kind of fix without earned automation), the stage is offered to a person instead of failing.
+
 Only verified outcomes are learned from: the executor's report (each action's status, health checked by
 the executor) becomes Feedback (controller/memory.py) and goes to the history agent. A dry run verifies
 nothing, so it teaches nothing.
@@ -25,8 +31,6 @@ checkpoints in PostgreSQL).
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timedelta, timezone
@@ -39,7 +43,7 @@ from controller.contracts import IncidentReport
 from controller.events import listening
 from controller.memory import Feedback
 from controller.pipeline import Controller, Resolution
-from controller.plan import ActionOutcome, ExecutionReport, PlannedAction, RemediationPlan
+from controller.plan import ActionOutcome, ExecutionReport, PlannedAction, RemediationPlan, stage_hash
 from controller.router import priority_of
 
 RunStatus = Literal["queued", "investigating", "awaiting_approval", "executing", "resolved", "unresolved",
@@ -53,13 +57,6 @@ def _now() -> datetime:
 
 def _iso(t: datetime | None) -> str | None:
     return None if t is None else t.isoformat(timespec="milliseconds")
-
-
-def stage_hash(actions: list[PlannedAction]) -> str:
-    """A fingerprint of exactly what a stage will do: an approval holds only for these actions."""
-    body = json.dumps([{"intent": a.intent, "target": a.target, "params": a.params} for a in actions],
-                      sort_keys=True, default=str)
-    return hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
 
 
 # -- what the API shows -------------------------------------------------------------------------------
@@ -160,14 +157,35 @@ class EventLog:
 
 # -- who carries the plan out -------------------------------------------------------------------------
 
+class Grant(BaseModel):
+    """Who allowed a stage to run. Behind the execution gateway it becomes a signed ticket."""
+
+    kind: Literal["person", "policy"]  # a person's approval, or the policy agent (an automatic stage)
+    operator: str | None = None
+    approval_id: str | None = None
+    confidence: float | None = None  # policy: how sure the plan is
+    priority: str | None = None  # policy: the incident's priority
+
+
+class StageRefused(Exception):
+    """The execution gateway refused a stage: nothing of it ran."""
+
+    def __init__(self, check: str, reasons: list[str], a_person_may_allow: bool = False):
+        super().__init__(f"{check}: {'; '.join(reasons)}")
+        self.check, self.reasons, self.a_person_may_allow = check, list(reasons), a_person_may_allow
+
+
 class Executor(Protocol):
     name: str
     can_change: bool  # False: a dry run, which changes nothing and so verifies nothing
 
-    async def run_stage(self, run: RunSummary, report: IncidentReport, stage: int,
-                        actions: list[PlannedAction]) -> list[ActionOutcome]: ...
+    async def run_stage(self, run: RunSummary, report: IncidentReport, stage: int, actions: list[PlannedAction],
+                        grant: Grant | None = None) -> list[ActionOutcome]: ...  # may raise StageRefused
 
     async def healthy(self, run: RunSummary, report: IncidentReport) -> bool | None: ...
+
+    # optional: async def preview(run, report, stage, actions, grant) -> StageRefused | None
+    # (the gateway's checks without running anything)
 
 
 class DryRunExecutor:
@@ -176,7 +194,7 @@ class DryRunExecutor:
     name = "dry run (nothing is changed)"
     can_change = False
 
-    async def run_stage(self, run, report, stage, actions):
+    async def run_stage(self, run, report, stage, actions, grant=None):
         return [ActionOutcome(intent=a.intent, status="skipped", detail="dry run: not executed") for a in actions]
 
     async def healthy(self, run, report):
@@ -350,21 +368,60 @@ class RunManager:
             if resolved:
                 done += [(a, ActionOutcome(intent=a.intent, status="skipped", detail="already resolved")) for a in stage]
                 continue
-            if ask:
+            asking = ask or await self._needs_person(run, report, plan, n, stage)
+            grant = self.policy_grant(run, plan)
+            if asking:
                 decision = await self._ask(run, plan, n, stage)
                 if decision != "approved":
                     done += [(a, ActionOutcome(intent=a.intent, status="rejected", detail=decision)) for a in stage]
                     self._record(run, n, stage, [o for _, o in done[-len(stage):]], healthy=None, decision=decision)
                     continue
+                grant = self.grant_for(run, plan, n)
             self._set(run, "executing", stage=n)
-            self._publish(run, "stage_started", stage=n, actions=[f"{a.intent} on {a.target} {a.params}" for a in stage])
-            outcomes = await self.executor.run_stage(run, report, n, stage)
+            self._publish(run, "stage_started", stage=n, actions=[f"{a.intent} on {a.target} {a.params}" for a in stage],
+                          by=grant.operator if grant.kind == "person" else "automatic")
+            outcomes = await self._run_stage(run, report, n, stage, grant)
             done += list(zip(stage, outcomes))
             healthy = await self.executor.healthy(run, report)
-            self._record(run, n, stage, outcomes, healthy, decision="approved" if ask else "automatic")
+            self._record(run, n, stage, outcomes, healthy, decision="approved" if asking else "automatic")
             self._publish(run, "stage_finished", stage=n, outcomes=[o.model_dump() for o in outcomes], healthy=healthy)
             resolved = bool(healthy)
         return done, (None if not self.executor.can_change else resolved)
+
+    # -- who allowed a stage, and the gateway's answer
+    @staticmethod
+    def policy_grant(run: RunSummary, plan: RemediationPlan) -> Grant:
+        return Grant(kind="policy", confidence=plan.confidence, priority=run.priority)
+
+    def grant_for(self, run: RunSummary, plan: RemediationPlan, stage: int) -> Grant:
+        """A person's grant if a person approved this stage, else the policy agent's."""
+        for approval_id in reversed(run.approvals):
+            approval = self.approvals.get(approval_id)
+            if approval is not None and approval.stage == stage and approval.status == "approved":
+                return Grant(kind="person", operator=approval.operator, approval_id=approval.id)
+        return self.policy_grant(run, plan)
+
+    async def _needs_person(self, run, report, plan: RemediationPlan, n: int, stage: list[PlannedAction]) -> bool:
+        """Would the gateway refuse this automatic stage only because no person approved it? Then ask one."""
+        preview = getattr(self.executor, "preview", None)
+        if preview is None:
+            return False
+        refusal = await preview(run, report, n, stage, self.policy_grant(run, plan))
+        if refusal is None or not refusal.a_person_may_allow:
+            return False  # allowed, or refused whoever asks (the stage itself then records why)
+        self._publish(run, "gateway_refused", stage=n, check=refusal.check, reasons=refusal.reasons,
+                      then="a person is asked to approve the stage")
+        return True
+
+    async def _run_stage(self, run, report, n: int, stage: list[PlannedAction], grant: Grant) -> list[ActionOutcome]:
+        try:
+            return await self.executor.run_stage(run, report, n, stage, grant=grant)
+        except StageRefused as refusal:
+            self._publish(run, "gateway_refused", stage=n, check=refusal.check, reasons=refusal.reasons,
+                          then="the stage did not run")
+            return [ActionOutcome(intent=a.intent, status="rejected",
+                                  detail=f"refused by the gateway ({refusal.check}): {'; '.join(refusal.reasons)}"[:500])
+                    for a in stage]
 
     def _record(self, run, stage: int, actions, outcomes, healthy, decision: str) -> None:
         self._execution[run.id].append({"stage": stage, "decision": decision, "healthy": healthy,

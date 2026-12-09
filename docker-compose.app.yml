@@ -1,18 +1,85 @@
-# The incident service in Docker (Linux), with durable runs (LangGraph checkpoints) that survive restarts.
-# Separate from docker-compose.yml, which is the platform under test: the AI side never shares its network.
+# The incident service in Docker (Linux), with durable runs (LangGraph checkpoints) that survive restarts, and
+# the MCP servers in their own containers (Block 9c). Separate from docker-compose.yml, which is the platform
+# under test: the AI side never shares its network.
 #
-#   docker compose -f docker-compose.app.yml up --build -d     # API: http://127.0.0.1:8000/docs
-#   docker compose -f docker-compose.app.yml restart service    # runs (and waiting approvals) survive it
-#   docker compose -f docker-compose.app.yml run --rm service python -m unittest discover -s tests -t .
-#   the dashboard stays on Windows:  cd web && npm run dev       # http://localhost:3000
+#   service   the API, the controller and the agents (in this process); the only container with a port, and
+#             that port is on this PC only (127.0.0.1)
+#   evidence  the four read-only look servers (MCP over HTTP): the agents read every piece of evidence here
+#   gateway   the execution gateway (MCP over HTTP): every fix runs here, after its checks, and is written down
+#
+# evidence and gateway are only on the "mcp" network, which is internal: no published port, no way out to the
+# internet, nothing outside Docker reaches them. Each wants its own token on every request, and the gateway
+# runs a stage only with a ticket signed by the key the service holds. The three secrets are made once:
+#
+#   python docker/make_secrets.py                               # state/secrets/ (gitignored); never overwrites
+#   docker compose -f docker-compose.app.yml up --build -d      # API: http://127.0.0.1:8000/docs
+#   docker compose -f docker-compose.app.yml restart service     # runs (and waiting approvals) survive it
+#   docker compose -f docker-compose.app.yml run --rm --no-deps service python -m unittest discover -s tests -t .
+#   docker compose -f docker-compose.app.yml exec gateway python -m mcp_servers.gateway audit --state /state --verify
+#   the dashboard stays on Windows:  cd web && npm run dev      # http://localhost:3000 (kill switch: /gateway)
 name: a2a-oncall-app
 
+x-app: &app
+  build:
+    context: .
+    dockerfile: docker/service.Dockerfile
+  image: a2a-oncall-service:${IMAGE_TAG:-dev}
+  restart: unless-stopped
+
 services:
+  evidence:
+    <<: *app
+    command:
+      - python
+      - -m
+      - mcp_servers.evidence
+      - --incidents=data/synthetic/dev/incidents.jsonl
+      - --http
+      - --port=8100
+      - --allowed-host=evidence             # the Host header the service sends (DNS-rebinding protection)
+    environment:
+      A2A_EVIDENCE_TOKEN_FILE: /run/secrets/evidence_token
+    secrets: [evidence_token]
+    volumes:
+      - ${A2A_DATA:-./data}:/app/data:ro    # the recorded evidence it serves
+    networks: [mcp]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 20s
+      retries: 6
+
+  gateway:
+    <<: *app
+    command:
+      - python
+      - -m
+      - mcp_servers.gateway
+      - serve
+      - --http
+      - --port=8200
+      - --allowed-host=gateway
+      - --backend=simulated                 # demo: stages "run" on the synthetic world, health from its answer key
+      - --data=data/synthetic/dev
+      - --state=/state                      # ledger, audit log, kill switch: its own volume, no one else mounts it
+    environment:
+      A2A_GATEWAY_KEY_FILE: /run/secrets/gateway_key
+      A2A_GATEWAY_TOKEN_FILE: /run/secrets/gateway_token
+    secrets: [gateway_key, gateway_token]
+    volumes:
+      - ${A2A_DATA:-./data}:/app/data:ro
+      - gateway-state:/state
+    networks: [mcp]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8200/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 20s
+      retries: 6
+
   service:
-    build:
-      context: .
-      dockerfile: docker/service.Dockerfile
-    image: a2a-oncall-service:dev
+    <<: *app
     command:
       - python
       - -m
@@ -22,19 +89,45 @@ services:
       - --incidents=data/synthetic/dev/incidents.jsonl
       - --model=models/logreg100.json
       - --calibration=models/conformal.json
-      - --executor=simulated            # demo: health judged from the synthetic answer key
-      - --data=data/synthetic/dev
-      - --memory=/state/memory          # the history agent's memory, kept in the volume
-      - --seed-memory=models/memory     # at start, add the incidents it lacks from the memory learned on Windows
-                                        # (never replaces one, so the outcomes verified here are kept)
-      - --durable=/state                # LangGraph checkpoints + runs, approvals, events, execution ledger
+      - --evidence=mcp                      # the agents read through the evidence container
+      - --evidence-url=http://evidence:8100/mcp
+      - --executor=gateway                  # every stage through the gateway container
+      - --gateway-url=http://gateway:8200/mcp
+      - --memory=/state/memory              # the history agent's memory, kept in the volume
+      - --seed-memory=models/memory         # at start, add the incidents it lacks from the memory learned on Windows
+                                            # (never replaces one, so the outcomes verified here are kept)
+      - --durable=/state                    # LangGraph checkpoints + runs, approvals, events, execution ledger
+    environment:
+      A2A_GATEWAY_KEY_FILE: /run/secrets/gateway_key    # signs the tickets (the gateway checks them)
+      A2A_GATEWAY_TOKEN_FILE: /run/secrets/gateway_token
+      A2A_EVIDENCE_TOKEN_FILE: /run/secrets/evidence_token
+    secrets: [gateway_key, gateway_token, evidence_token]
+    depends_on:
+      evidence:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
     ports:
       - "127.0.0.1:${SERVICE_PORT:-8000}:8000"   # this PC only, never the network (SERVICE_PORT=8001 if 8000 is busy)
     volumes:
-      - ./data:/app/data:ro             # synthetic incidents (generated locally, not in git)
-      - ./models:/app/models:ro         # trained classifier + conformal calibration
+      - ${A2A_DATA:-./data}:/app/data:ro    # synthetic incidents (generated locally, not in git)
+      - ./models:/app/models:ro             # trained classifier + conformal calibration
       - app-state:/state
-    restart: unless-stopped
+    networks: [default, mcp]
+
+networks:
+  default: {}
+  mcp:
+    internal: true                          # no gateway to the outside, no published ports
+
+secrets:                                    # files, mounted at /run/secrets/<name>: never in `docker inspect`
+  gateway_key:
+    file: ${A2A_SECRETS:-./state/secrets}/gateway_key
+  gateway_token:
+    file: ${A2A_SECRETS:-./state/secrets}/gateway_token
+  evidence_token:
+    file: ${A2A_SECRETS:-./state/secrets}/evidence_token
 
 volumes:
   app-state:
+  gateway-state:

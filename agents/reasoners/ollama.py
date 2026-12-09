@@ -20,6 +20,17 @@ What the LLM runs taught:
   - A call that still fails (after one retry on a 500) raises ReasonerFailed: the agent fails its task,
     and the controller asks the domain's fallback agent instead of reading a fake "unsure".
 
+Which evidence the model sees (tool_choice):
+  "all"  the agent reads every tool of the domain first and shows the model all of it (the default; what
+         every measured result so far used).
+  "llm"  the model picks (Block 9a): it sees the incident and a menu of its tools, as the evidence server
+         describes them, and asks for the ones it wants. A model with Ollama tool calling (qwen2.5) calls
+         them itself, up to max_tool_rounds rounds; one without it (llama3) names its picks as JSON. The
+         answer step is then the same as with "all", over only what it picked (the rest is listed as not
+         checked), so a comparison of the two modes measures the choice of evidence and nothing else. The
+         model never passes arguments: the agent's Toolbox fills in the incident id, so the model cannot ask
+         about another incident.
+
 Needs the Ollama server running (`ollama serve`) and the model pulled (e.g. `ollama pull qwen2.5:3b`).
 """
 from __future__ import annotations
@@ -27,7 +38,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from typing import Any
+from typing import Any, Sequence
 
 import httpx
 from pydantic import BaseModel
@@ -146,18 +157,79 @@ def response_schema(allowed_intents: list[str], tools: list[str] | None = None, 
     return {"type": "object", "properties": properties, "required": list(properties)}
 
 
-def build_prompt(task: InvestigationTask, profile: RoutingProfile, results: dict[str, Any]) -> str:
+def _alerts_and_logs(task: InvestigationTask) -> tuple[str, str]:
+    alerts = "\n".join(f"- {a.name}: {a.detail}" for a in task.incident.alerts)
+    logs = "\n".join(f"--- {svc} ---\n{text.strip()[-1500:]}" for svc, text in task.incident.logs.items() if text.strip())
+    return alerts, logs
+
+
+def _results_text(results: dict[str, Any], unchecked: Sequence[str] = ()) -> str:
+    text = json.dumps({t: (v if v is not None else "NO DATA") for t, v in results.items()}, indent=1, default=str)
+    return text + (f"\n(not checked: {', '.join(unchecked)})" if unchecked else "")
+
+
+def build_prompt(task: InvestigationTask, profile: RoutingProfile, results: dict[str, Any],
+                 unchecked: Sequence[str] = ()) -> str:
     intents = "\n".join(
         f"- {i} (risk {s.risk}; target: {' or '.join(s.targets) if s.targets != COMPONENTS else 'any component'}): "
         f"{s.summary}\n    params: {s.needs_text()}"
         for i, s in ((i, INTENTS[i]) for i in profile.allowed_intents))
-    alerts = "\n".join(f"- {a.name}: {a.detail}" for a in task.incident.alerts)
-    logs = "\n".join(f"--- {svc} ---\n{text.strip()[-1500:]}" for svc, text in task.incident.logs.items() if text.strip())
-    evidence = json.dumps({t: (v if v is not None else "NO DATA") for t, v in results.items()}, indent=1, default=str)
+    alerts, logs = _alerts_and_logs(task)
+    evidence = _results_text(results, unchecked)
     question = f"\nThe primary agent asks: {task.question}\n" if task.question else ""
     return (f"Incident {task.incident.incident_id} (you are the {task.role}).{question}\n\nALERTS\n{alerts}\n\n"
             f"RECENT LOGS\n{logs}\n\nYOUR TOOL RESULTS ({task.domain})\n{evidence}\n\n{past_cases_text(task)}"
             f"ALLOWED INTENTS\n{intents}\n\nPLATFORM COMPONENTS (valid targets)\n{', '.join(COMPONENTS)}")
+
+
+# -- tool_choice="llm": the model picks its evidence -----------------------------------------------------
+
+GATHER_PROMPT = """You are the {domain} agent on {platform}.
+
+WHAT THE {upper} DOMAIN COVERS
+{scope}
+
+Before you answer, choose which of your read-only tools to check for this incident. Check the tools whose \
+results could confirm or rule out a cause in the {domain} domain; skip the ones that cannot bear on it."""
+
+GATHER_HOW = {
+    True: "Call the tools you want to check (at least one). When you have what you need, reply DONE.",
+    False: "Answer with JSON: one sentence on what you need to find out, then the tools to check (at least one).",
+}
+
+
+def gather_prompt(domain: str) -> str:
+    return GATHER_PROMPT.format(domain=domain, upper=domain.upper(), platform=PLATFORM, scope=domain_scope(domain))
+
+
+def build_gather_prompt(task: InvestigationTask, menu: dict[str, str], native: bool) -> str:
+    alerts, logs = _alerts_and_logs(task)
+    ask = f"\nThe primary agent asks: {task.question}\n" if task.question else ""
+    claim = ""
+    if task.claim is not None:
+        c = task.claim
+        fixes = "; ".join(f"{a.intent} on {a.target} {a.params}" for a in c.actions) or "none"
+        claim = (f"\nYou are asked to judge another agent's claim ({c.agent_id}, {c.domain} domain): root cause: "
+                 f"{c.root_cause}; proposed fix: {fixes}\n")
+    tools = "\n".join(f"- {t}: {d}" for t, d in menu.items())
+    return (f"Incident {task.incident.incident_id} (you are the {task.role}).{ask}{claim}\n\nALERTS\n{alerts}\n\n"
+            f"RECENT LOGS\n{logs}\n\n{past_cases_text(task)}YOUR TOOLS\n{tools}\n\n{GATHER_HOW[native]}")
+
+
+def pick_schema(menu: list[str]) -> dict:
+    return {"type": "object", "properties": {
+        "need": {"type": "string", "maxLength": 300},
+        "tools": {"type": "array", "items": {"type": "string", "enum": menu}, "minItems": 1, "maxItems": len(menu)}},
+        "required": ["need", "tools"]}
+
+
+def merge_usage(first: dict, second: dict) -> dict:
+    """Two usages added up; "calls" counts the LLM calls (a usage without it is one call)."""
+    if not first:
+        return second
+    keys = [k for k in (*first, *second) if k != "calls"]
+    out = {k: round((first.get(k) or 0) + (second.get(k) or 0), 2) for k in dict.fromkeys(keys)}
+    return out | {"calls": first.get("calls", 1) + second.get("calls", 1)}
 
 
 PAST_CASES_MAX = 3
@@ -235,11 +307,11 @@ REVIEW_SCHEMA = {  # reason first: the model states the fact before it takes a s
 }
 
 
-def build_review_prompt(task: InvestigationTask, results: dict[str, Any]) -> str:
+def build_review_prompt(task: InvestigationTask, results: dict[str, Any], unchecked: Sequence[str] = ()) -> str:
     c = task.claim
     fixes = "; ".join(f"{a.intent} on {a.target} {a.params}" for a in c.actions) or "none"
     alerts = "\n".join(f"- {a.name}: {a.detail}" for a in task.incident.alerts)
-    evidence = json.dumps({t: (v if v is not None else "NO DATA") for t, v in results.items()}, indent=1, default=str)
+    evidence = _results_text(results, unchecked)
     return (f"Incident {task.incident.incident_id}.\n\nTHE CLAIM ({c.agent_id}, {c.domain} domain, confidence "
             f"{c.confidence:.2f})\nroot cause: {c.root_cause}\nproposed fix: {fixes}\n\nALERTS\n{alerts}\n\n"
             f"YOUR TOOL RESULTS ({task.domain})\n{evidence}")
@@ -254,15 +326,23 @@ def _gate(base_url: str, max_parallel: int) -> threading.Semaphore:
         return _GATES.setdefault(base_url, threading.BoundedSemaphore(max_parallel))
 
 
+TOOL_CHOICES = ("all", "llm")
+
+
 class OllamaReasoner:
     name = "ollama"
 
     def __init__(self, model: str | None = None, base_url: str = "http://localhost:11434",
                  client: httpx.Client | None = None, timeout_s: float = 180.0, retry_wait_s: float = 3.0,
-                 max_answer_tokens: int = 1024, max_parallel: int = 1, repair: bool = True):
+                 max_answer_tokens: int = 1024, max_parallel: int = 1, repair: bool = True,
+                 tool_choice: str = "all", max_tool_rounds: int = 3):
+        if tool_choice not in TOOL_CHOICES:
+            raise ValueError(f"tool_choice must be one of {TOOL_CHOICES}, not {tool_choice!r}")
         self.model, self.base_url, self.client, self.timeout_s = model, base_url.rstrip("/"), client, timeout_s
         self.retry_wait_s, self.max_answer_tokens, self.repair = retry_wait_s, max_answer_tokens, repair
+        self.tool_choice, self.max_tool_rounds = tool_choice, max_tool_rounds
         self.gate = _gate(self.base_url, max_parallel)
+        self._capabilities: dict[str, frozenset[str]] = {}  # model -> what Ollama says it can do
 
     def _model_for(self, profile: RoutingProfile) -> str:
         return self.model or profile.model.split("ollama/")[-1]
@@ -278,8 +358,12 @@ class OllamaReasoner:
     def _chat(self, model: str, messages: list[dict], schema: dict) -> tuple[dict, dict]:
         """One structured-output call: (parsed JSON answer, raw payload). Retries once on a server or
         connection error, then raises (LLM_ERRORS)."""
-        body = {"model": model, "stream": False, "format": schema, "messages": messages,
-                "options": {"temperature": 0, "num_predict": self.max_answer_tokens}}
+        payload = self._post({"model": model, "stream": False, "format": schema, "messages": messages,
+                              "options": {"temperature": 0, "num_predict": self.max_answer_tokens}})
+        return json.loads(payload["message"]["content"]), payload
+
+    def _post(self, body: dict) -> dict:
+        """One /api/chat call: the raw payload. Retries once on a server or connection error."""
         post = self.client.post if self.client else httpx.post
         for attempt in (1, 2):
             try:
@@ -294,7 +378,73 @@ class OllamaReasoner:
         payload = resp.json()
         if payload.get("done_reason") == "length":
             raise ValueError(f"the answer was cut off after {self.max_answer_tokens} tokens (the model kept writing)")
-        return json.loads(payload["message"]["content"]), payload
+        return payload
+
+    def can_call_tools(self, model: str) -> bool:
+        """Whether Ollama lists tool calling among the model's capabilities (asked once per model). If it
+        cannot tell, the model picks from the menu as JSON, which every model can do."""
+        if model not in self._capabilities:
+            get = self.client.post if self.client else httpx.post
+            try:
+                resp = get(f"{self.base_url}/api/show", json={"model": model}, timeout=30)
+                resp.raise_for_status()
+                self._capabilities[model] = frozenset(resp.json().get("capabilities") or ())
+            except (httpx.HTTPError, ValueError):
+                self._capabilities[model] = frozenset()
+        return "tools" in self._capabilities[model]
+
+    def _gather(self, task: InvestigationTask, profile: RoutingProfile, toolbox: Toolbox,
+                model: str) -> tuple[dict[str, Any], dict]:
+        """The tool results to answer from, and the LLM usage of choosing them (empty for "all")."""
+        tools = self._tools(task, profile)
+        if self.tool_choice == "all" or not tools:
+            return {t: _jsonable(toolbox.try_call(t)) for t in tools}, {}
+        menu = {t: toolbox.describe(t) for t in tools}
+        native = self.can_call_tools(model)
+        messages = [{"role": "system", "content": gather_prompt(task.domain)},
+                    {"role": "user", "content": build_gather_prompt(task, menu, native)}]
+        try:
+            picked, usage = (self._pick_natively if native else self._pick_from_menu)(model, messages, menu, toolbox)
+        except LLM_ERRORS as exc:
+            raise self._failed("choosing tools", model, exc) from exc
+        return {t: picked[t] for t in tools if t in picked}, usage  # in the domain's order, like "all"
+
+    def _pick_natively(self, model: str, messages: list[dict], menu: dict[str, str],
+                       toolbox: Toolbox) -> tuple[dict[str, Any], dict]:
+        """Ollama tool calling: the model calls tools (no arguments: the Toolbox fills in the incident), sees
+        the results, and may call more, for up to max_tool_rounds rounds."""
+        specs = [{"type": "function", "function": {"name": t, "description": d,
+                                                   "parameters": {"type": "object", "properties": {}}}}
+                 for t, d in menu.items()]
+        results: dict[str, Any] = {}
+        usage: dict = {}
+        for _ in range(self.max_tool_rounds):
+            payload = self._post({"model": model, "stream": False, "messages": messages, "tools": specs,
+                                  "options": {"temperature": 0, "num_predict": self.max_answer_tokens}})
+            usage = merge_usage(usage, self._usage(payload))
+            message = payload["message"]
+            asked = [c.get("function", {}).get("name") for c in message.get("tool_calls") or []]
+            asked = list(dict.fromkeys(name for name in asked if name in menu))  # known tools, each once
+            if not asked:
+                break
+            messages = [*messages, {"role": "assistant", "content": message.get("content") or "",
+                                    "tool_calls": message.get("tool_calls")}]
+            for name in asked:
+                if name not in results:
+                    results[name] = _jsonable(toolbox.try_call(name))
+                messages.append({"role": "tool", "tool_name": name,
+                                 "content": json.dumps(results[name] if results[name] is not None else "NO DATA",
+                                                       default=str)})
+            if len(results) == len(menu):
+                break
+        return results, usage
+
+    def _pick_from_menu(self, model: str, messages: list[dict], menu: dict[str, str],
+                        toolbox: Toolbox) -> tuple[dict[str, Any], dict]:
+        """A model without tool calling names the tools it wants as JSON (one round); the agent calls them."""
+        data, payload = self._chat(model, messages, pick_schema(list(menu)))
+        wanted = list(dict.fromkeys(t for t in data.get("tools") or [] if t in menu))
+        return {t: _jsonable(toolbox.try_call(t)) for t in wanted}, self._usage(payload)
 
     @staticmethod
     def _failed(what: str, model: str, exc: Exception) -> ReasonerFailed:
@@ -311,19 +461,20 @@ class OllamaReasoner:
 
     def investigate(self, task: InvestigationTask, agent_id: str, profile: RoutingProfile,
                     toolbox: Toolbox) -> Proposal:
-        tools = self._tools(task, profile)
-        results = {t: _jsonable(toolbox.try_call(t)) for t in tools}
         model = self._model_for(profile)
+        results, picking = self._gather(task, profile, toolbox, model)
+        unchecked = [t for t in self._tools(task, profile) if t not in results]
         base = dict(incident_id=task.incident.incident_id, agent_id=agent_id, domain=task.domain,
                     reasoner=f"{self.name}:{model}")
         messages = [{"role": "system", "content": system_prompt(task.domain, task.must_propose)},
-                    {"role": "user", "content": build_prompt(task, profile, results)}]
-        schema = response_schema(profile.allowed_intents, tools, task.must_propose)
+                    {"role": "user", "content": build_prompt(task, profile, results, unchecked)}]
+        schema = response_schema(profile.allowed_intents, list(results), task.must_propose)
         try:
             data, payload = self._chat(model, messages, schema)
             proposal = self._proposal(data, payload, base, profile)
         except LLM_ERRORS as exc:
             raise self._failed("investigation", model, exc) from exc
+        proposal.usage = merge_usage(picking, proposal.usage)
 
         # repair turn, only where the fixes count: a claim, or any answer when the agent must propose
         counts = task.must_propose or proposal.verdict == "owner"
@@ -340,8 +491,7 @@ class OllamaReasoner:
             return proposal  # keep the first answer; the agent's checks drop the rejected actions
         revised.findings.append(Finding(tool=CHECK, fact="revised after the checks rejected: "
                                                          + " | ".join(r[2:] for r in rejected)))
-        first, second = proposal.usage or {}, revised.usage or {}
-        revised.usage = {k: round((first.get(k) or 0) + (second.get(k) or 0), 2) for k in second} | {"calls": 2}
+        revised.usage = merge_usage(proposal.usage or {}, revised.usage or {})
         return revised
 
     def _proposal(self, data: dict, payload: dict, base: dict, profile: RoutingProfile) -> Proposal:
@@ -364,17 +514,18 @@ class OllamaReasoner:
         )
 
     def review(self, task: InvestigationTask, agent_id: str, profile: RoutingProfile, toolbox: Toolbox) -> Review:
-        results = {t: _jsonable(toolbox.try_call(t)) for t in self._tools(task, profile)}
         model = self._model_for(profile)
+        results, picking = self._gather(task, profile, toolbox, model)
+        unchecked = [t for t in self._tools(task, profile) if t not in results]
         base = dict(incident_id=task.incident.incident_id, reviewer=agent_id, domain=task.domain,
                     claim_agent=task.claim.agent_id, claim_domain=task.claim.domain, reasoner=f"{self.name}:{model}")
         messages = [{"role": "system", "content": review_prompt(task.domain)},
-                    {"role": "user", "content": build_review_prompt(task, results)}]
+                    {"role": "user", "content": build_review_prompt(task, results, unchecked)}]
         try:
             data, payload = self._chat(model, messages, REVIEW_SCHEMA)
         except LLM_ERRORS as exc:
             raise self._failed("review", model, exc) from exc
         stance = data.get("stance")
         return Review(**base, stance=stance if stance in ("supports", "contradicts", "cannot_tell") else "cannot_tell",
-                      reason=str(data.get("reason", "")),
-                      confidence=min(1.0, max(0.0, float(data.get("confidence", 0)))), usage=self._usage(payload))
+                      reason=str(data.get("reason", "")), confidence=min(1.0, max(0.0, float(data.get("confidence", 0)))),
+                      usage=merge_usage(picking, self._usage(payload)))

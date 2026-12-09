@@ -12,9 +12,12 @@ of the system exists so those decisions can be measured honestly.
 
 > **Status:** the controller (routing, A2A expert agents, cross-checking, the expected-loss optimizer,
 > the policy agent, human approval), the experience memory, learned agent trust and the history agent, the
-> incident service with its dashboard, and durable runs (LangGraph, in Docker) are built and tested on
-> synthetic incidents, with rule-based and local-LLM agents (Ollama): 310 unit tests plus an end-to-end
-> restart test of the Docker image, run by [CI](#continuous-integration) on every push. The Docker sandbox
+> incident service with its dashboard, durable runs (LangGraph, in Docker), read-only MCP evidence servers and
+> the MCP execution gateway are built and tested on synthetic incidents, with rule-based and local-LLM agents
+> (Ollama): 391 unit tests
+> plus an end-to-end
+> smoke test of the Docker setup (the service, the evidence and the gateway containers), run by
+> [CI](#continuous-integration) on every push. The Docker sandbox
 > is built and its compose file validates, but it has not yet been run end to end (see [Calibration](#calibration)).
 
 ## The platform under test
@@ -58,6 +61,9 @@ so the alert text alone never identifies the owner. `tests/test_faults_catalog.p
 allowed to propose each action.
 
 ## Quick start
+
+To run the incident service, its MCP containers and the dashboard step by step (Windows, PowerShell), follow
+[RUNNING.md](RUNNING.md). The steps below set up the platform under test.
 
 The stack needs Docker and a few GB of RAM. Use a **GitHub Codespace** (4-core); `.devcontainer/` sets
 it up with Docker-in-Docker. Running it on a laptop with Docker Desktop works the same way.
@@ -158,7 +164,8 @@ stage + the chance it is still broken x the cost of calling a human), or "escala
 cheaper. If the best plan is less than 70% sure, a stronger agent gets a second look first. The policy
 agent (`controller/policy.py`, served over A2A) approves, refuses, or asks for a human, and the result is
 the `RemediationPlan` an MCP executor receives (`--json` prints it; `python -m controller schema` writes its JSON Schema). A plan the
-policy would not let run alone (high risk, irreversible while unsure, P1 while unsure) can instead go to
+policy would not let run alone (high risk, cannot be undone, a kind of fix that has not
+[earned automation](#the-execution-gateway-block-9b), P1 while unsure) can instead go to
 a human for approval (plan kind `approve`: a person checks each stage before it runs), which is cheaper
 than a person starting from zero when the agents' fix is likely right; `--no-approval` turns that off.
 `eval-team --careless data-fast` makes one agent over-eager to test how well this contains it;
@@ -299,6 +306,7 @@ second one per incident page; the browser reconnects by itself and the service r
 | Incident `/runs/{id}` | the live timeline next to the record: routing probabilities, each agent's answer and the reviews of it, the plan options with expected loss, the policy agent's reasons, similar past incidents, what was executed; the approval card when a stage waits for a person |
 | Approvals `/approvals` | pending stages with their exact actions, root cause and precedents; approve / reject with a name and a comment (sent with the stage's fingerprint); decided ones below |
 | Agents `/agents` | the pool from the Agent Cards: role, tier, domain, model, live status, answers, failures, latency |
+| Gateway `/gateway` | the execution gateway (Block 9c): the kill switch (on / pause / freeze), what may run alone, what is never touched, the speed limit, and the audit log with its hash-chain check |
 
 ```bash
 # terminal 1: the service (see above)
@@ -335,27 +343,196 @@ on the Windows dev laptop either (Windows Application Control blocks its compile
 the durable service runs in Docker (Python 3.11), separate from the platform under test:
 
 ```bash
+python docker/make_secrets.py                               # once: the gateway's key and the MCP tokens (Block 9c)
 docker compose -f docker-compose.app.yml up --build -d     # http://127.0.0.1:8000/docs  (SERVICE_PORT=8001 if busy)
 docker compose -f docker-compose.app.yml restart service    # waiting approvals and finished runs survive it
-docker compose -f docker-compose.app.yml run --rm service python -m unittest discover -s tests -t .   # all tests, LangGraph included
-docker compose -f docker-compose.app.yml stop               # the volume keeps the state
+docker compose -f docker-compose.app.yml run --rm --no-deps service python -m unittest discover -s tests -t .   # all tests, LangGraph included
+docker compose -f docker-compose.app.yml stop               # the volumes keep the state
 ```
 
 The image pins the versions the code is tested with (`docker/constraints.txt`): a fresh unpinned build once
 picked up FastAPI 0.165 + OpenTelemetry 1.46, which do not work together. Without `--durable` (as on Windows)
 the service keeps runs in memory; `/api/v1/ready` and the dashboard say which.
 
+## MCP evidence servers (Block 9a)
+
+The agents' read-only tools are served over the [Model Context Protocol](https://modelcontextprotocol.io)
+(Python SDK 2.x, protocol 2026-07-28) by `mcp_servers/evidence.py`: one server per domain, started as a child
+process and spoken to over stdio, so there is no port and nothing else can connect (in Docker: one container
+behind a token on an internal network, see Block 9c).
+
+- **Each agent reaches only its own domains.** An agent's client holds connections only to the servers of the
+  domains on its Agent Card, and each server publishes only its own domain's tools (plus the incident's
+  logs and job runs). The data agent has no connection to the security server at all.
+- **Look, never touch.** Every tool is annotated read-only, takes the incident id and nothing else, and
+  declares its exact output type. The client refuses a server that offers any tool not marked read-only.
+- **Same answers.** All 16,800 tool calls of the dev100 dataset (1,400 incidents x 12 tools) return exactly
+  what the in-process evidence returns, at about 2.5 ms a call. The team evaluation on the 280 validation
+  incidents gives identical numbers with `--evidence mcp`.
+- **A bug it found.** The first MCP evaluation moved one number between runs (a reviewer's support, 62-64 %).
+  Agents in a round ran in parallel and their answers were kept in finishing order, which later steps used to
+  break ties. In-process evidence always finished in the same order; real I/O (MCP, A2A, an LLM) does not.
+  Answers are now kept in the order the agents were asked, and every run gives the same result.
+- **The model picks its evidence** (`--tool-choice llm`, Ollama agents). Instead of being shown every tool's
+  result, the model sees the tools as the servers describe them and asks for what it wants. qwen2.5 calls
+  them itself (Ollama tool calling); llama3, which has no tool calling, names its picks as JSON. The answer
+  step is the same, so comparing the two modes measures the choice of evidence alone.
+
+```bash
+pip install -e ".[mcp]"
+python -m oncall eval-team --data data/synthetic/dev100 --evidence mcp            # same numbers, through MCP
+python -m service --incidents data/synthetic/dev100/incidents.jsonl --evidence mcp
+python -m mcp_servers.ask syn-8-00132 "The ingest job is failing. What is wrong?"  # a local model asks the servers
+```
+
+The last command lets a local model (qwen2.5:3b) investigate an incident on its own. In the run below it
+picked 2 of the 14 tools and named the session that holds the lock, which is the answer key's culprit:
+
+```
+qwen2.5:3b may call 14 read-only tools from 4 MCP server(s): probe_paths, incident_logs, job_runs, ...
+  -> job_runs  (any server)  <- 8 items
+  -> active_queries  (data server)  <- 3 items
+
+answer:
+There is an active query (`pid`: 3041) in the `postgres` database that has been running for a long time
+(89 seconds), which could be holding locks and causing other queries to timeout. We should terminate this
+query or investigate why it's taking so long.
+```
+
+Measured with the local models (qwen2.5:3b picks by tool calling, llama3 by JSON) on the same 20 validation
+incidents of dev100, evidence over MCP, one run per mode:
+
+| | every tool (`all`) | the model picks (`llm`) |
+|---|---|---|
+| tools read per answer | 3.66 | 2.01 |
+| a correct fix was proposed | 70 % (14) | 85 % (17) |
+| wrong fixes, and how many a reviewer caught | 20, 50 % | 16, 69 % |
+| approvals a human was asked for with no correct fix in the plan | 4 of 6 | 1 of 6 |
+| plans escalated although a correct fix existed | 0 | 2 |
+| realized loss per incident (lower is better) | 5.60 | 5.29 |
+| LLM time per incident | 43 s | 63 s |
+
+Reading less made the small models more accurate: with only the evidence they asked for in the prompt, they
+proposed a correct fix on 3 more incidents and fewer wrong ones. It was slower, because choosing is an extra
+LLM conversation before the answer, and here a tool read costs 2.5 ms while an LLM round costs seconds. On
+20 incidents one incident is 5 points, and an earlier `all` run on the same incidents gave 75 %, so this is a
+lead to confirm on more incidents, not a proof.
+
+## The execution gateway (Block 9b)
+
+`mcp_servers/gateway.py` is the only way a fix can run. It is an MCP server too, but only the service's
+executor connects to it (plain code: a child process over stdio on the laptop, its own container in Docker,
+Block 9c); the LLM agents can only look. It has one tool that changes things, `execute_stage`, four that only
+read (`preview_stage`, `stage_health`, `audit_log`, `gateway_status`), and `set_kill_switch`, which takes only
+a signed order. It runs a whole stage or nothing, because approvals are per stage. No tool loosens its rules:
+what may run alone and what is never touched come from reviewed files.
+
+- **Signed tickets.** Every stage arrives with a ticket the service signs with a key it shares only with the
+  gateway (HMAC-SHA256, `mcp_servers/tickets.py`). The ticket names the run, the stage and a fingerprint of
+  the exact actions, who allowed it (a person and their approval, or the policy agent with the plan's
+  confidence), and expires after five minutes. A made-up or edited ticket, a ticket for other actions, an
+  expired one, or one used twice is refused.
+- **Checks, in order** (`mcp_servers/guards.py`): the kill switch; a well-formed action (known kind of fix,
+  valid target, every parameter it needs, nothing else, the right types); the never-touch list
+  (`config/protected.json`: the monitoring, the operators' address, the superuser); the ticket; the ledger
+  (a stage never runs twice). A stage without a person's approval must also pass the policy's rules again
+  and the speed limit (10 automatic actions per 10 minutes, 4 per component).
+- **Fixes that cannot be undone always need a person** (stopping a session or a process, deleting files),
+  however sure the plan is. High-risk fixes too.
+- **Earned automation.** A kind of fix may run alone only once it has worked on 20+ verified incidents, 95 %+
+  of the time. `python -m controller automation --write` counts that from the experience memory and writes
+  `config/automation.json`, which counts only once a person has reviewed and committed it. Today 5 kinds of fix
+  have earned it (reroute, restore config, quarantine, resize, block client); `restart_component` has never
+  been used, so it always asks a person.
+- **Kill switch.** `pause` stops automatic fixes (a person's approval still runs); `freeze` stops everything;
+  `on` resumes. Flipped from the dashboard's gateway page, which the service turns into an order signed with
+  the gateway's key (used once, written in the audit log), or with `python -m mcp_servers.gateway switch`
+  where the gateway's state lives. A switch file the gateway cannot read counts as `freeze`.
+- **Audit log.** Every call, allowed or refused, with the reasons and who allowed it. SQLite triggers refuse
+  edits and deletes, and each entry carries the hash of the one before, so an edit made behind the gateway's
+  back shows up (`python -m mcp_servers.gateway audit --verify`).
+- **A refusal is not a dead end.** Before an automatic stage the service asks the gateway for a preview. If
+  only a person's yes is missing (automation paused, the speed limit, an unearned kind of fix), the stage goes
+  to a person for approval instead. Anything else (frozen, protected, invalid) is recorded as refused.
+
+```bash
+python -m service --incidents data/synthetic/dev100/incidents.jsonl \
+    --executor gateway --gateway-backend simulated --data data/synthetic/dev100
+python -m mcp_servers.gateway switch pause --by ravindu --note "checking the ingest job"
+python -m mcp_servers.gateway audit --verify
+```
+
+What the stricter rules cost, measured on the 280 validation incidents of dev100 (rule agents, same agent
+answers, before and after):
+
+| | before 9b | after 9b |
+|---|---|---|
+| runs alone (remediate) | 80 % | 49 % |
+| a person approves first (approve) | 17 % | 47 % |
+| plan contains a correct fix | 96 % | 96 % |
+| realized loss per incident | 3.38 | 3.27 |
+
+The price is human work: 47 % of incidents now wait for a yes instead of 17 %, mostly the ones whose only fix
+cannot be undone (a stuck or runaway session, a runaway process, a full disk). In the project's cost model
+that is even slightly cheaper, because a fix that cannot be undone counts double risk, while a person checking
+a ready fix is cheap.
+
+## The MCP servers in Docker (Block 9c)
+
+In Docker the MCP servers leave the service's process and get containers of their own, all from one image:
+
+```
+             127.0.0.1:8000 (this PC only)
+                     |
+   [ service ]  API, controller, agents, signs tickets           networks: default + mcp
+       |   \
+       |    `--> [ evidence ]  the 4 read-only look servers      network: mcp only, no port
+       `-------> [ gateway  ]  checks, runs, writes down          network: mcp only, no port, own volume
+```
+
+- **Two walls and a key.** The `mcp` network is `internal`: no published port and no way out, so nothing
+  outside Docker can reach the evidence or the gateway container. Inside it, every request needs that
+  container's own token (`Authorization: Bearer`, `mcp_servers/http.py`; only `/healthz` is open, for
+  Docker's health check), and the gateway still runs a stage only with a ticket signed by the service's key.
+  The MCP layer also checks the `Host` header, so a web page cannot trick a browser into talking to it.
+- **Secrets are files, not settings.** `python docker/make_secrets.py` makes the ticket key and the two tokens
+  once in `state/secrets/` (gitignored, never overwritten). Compose mounts each one only into the containers
+  that need it, at `/run/secrets/...`; the code reads `NAME` or `NAME_FILE`, so a secret never shows in
+  `docker inspect`. The gateway alone mounts its volume (ledger, audit log, kill switch).
+- **The kill switch from the dashboard.** The Gateway page flips it (on / pause / freeze, with a name and a
+  reason; freeze asks for a second click). The service signs the order with the gateway's key; the gateway
+  checks the signature and the expiry, refuses an order it has seen before, and writes every attempt in the
+  audit log. When a fix starts without a person, every page shows a notice saying so, with a link to pause.
+- **HTTP on the laptop too.** `--evidence-url` and `--gateway-url` point the service at the containers
+  (`python -m service ... --evidence mcp --evidence-url http://evidence:8100/mcp --executor gateway
+  --gateway-url http://gateway:8200/mcp`); without them it starts both as child processes, as before.
+
+```bash
+python docker/make_secrets.py
+docker compose -f docker-compose.app.yml up --build -d
+docker compose -f docker-compose.app.yml exec gateway python -m mcp_servers.gateway audit --state /state --verify
+cd web && npm run dev                                      # http://localhost:3000/gateway
+```
+
+The CI smoke test checks the walls from both sides: the two containers publish no port and sit only on the
+internal network; from inside the service container, neither answers without its own token or with the
+other's; and with the right token, a ticket or a switch order signed with any other key does nothing
+(`docker/gateway_probe.py`).
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request:
 
 - **Python tests** on 3.10 (the laptop's version) and 3.12, with the versions the image pins, a throwaway
-  PostgreSQL 18 for the memory tests and LangGraph for the durable-run tests: the parts the Windows laptop
-  skips. The durable-run tests need 3.11+, so they run in the 3.12 job (and in the image) and skip on 3.10.
-- **Service image + restart smoke test** (`docker/smoke.py`): builds the image, starts the durable service on a
-  small synthetic dataset, lets a low-risk incident resolve by itself, then restarts the container while a
-  high-risk fix waits for approval. The same approval must still be waiting, the memory must survive, and
-  approving it must resolve the run.
+  PostgreSQL 18 for the memory tests, LangGraph for the durable-run tests (the parts the Windows laptop
+  skips) and the MCP SDK, whose tests start real evidence servers as child processes. The durable-run tests need 3.11+, so they run in the 3.12 job (and in the image) and skip on 3.10.
+- **Service image + Docker smoke test** (`docker/smoke.py`): builds the image, starts the three containers
+  (`docker/compose.ci.yml` on top of `docker-compose.app.yml`) on a small synthetic dataset, checks the walls
+  around the MCP containers (see Block 9c), lets an earned low-risk fix resolve by itself, then restarts the
+  service container while a high-risk fix waits for approval: the same approval must still be waiting, the
+  memory must survive, and approving it must resolve the run. Then it pauses automatic fixes through the API,
+  checks that the same kind of fix now waits for a person, switches back on, and checks the gateway's audit
+  log (hash chain intact, every ticket and refusal written down).
 - **Dashboard build**: `npm ci`, type check, production build.
 
 ## Layout
@@ -368,9 +545,13 @@ oncall/                   lab: faults, actions, oracle, incidents, episodes, CLI
 controller/               the intelligent controller, built block by block (never imports oncall/)
 agents/                   expert agents: evidence tools, reasoners (rules / Ollama), A2A servers (agents/server.py)
 service/                  the incident service: FastAPI API, live SSE feed, approvals (Block 7a)
+mcp_servers/              MCP servers (Block 9): read-only evidence per domain, the execution gateway (tickets,
+                          checks, ledger + audit log), backends, HTTP + tokens for Docker, the local ask demo
+config/                   reviewed configuration: earned automation, the gateway's never-touch list
 web/                      the operations dashboard: Next.js + TypeScript + Tailwind (Block 7b)
-docker/                   the service image (Block 8): Dockerfile, pinned versions, CI smoke test
-.github/workflows/        CI: tests (+ PostgreSQL, LangGraph), image + restart smoke test, dashboard build
+docker/                   the image (Blocks 8, 9c): Dockerfile, pinned versions, the secrets maker, the CI
+                          smoke test and its probe, the CI compose override
+.github/workflows/        CI: tests (+ PostgreSQL, LangGraph, MCP), image + Docker smoke test, dashboard build
 agents/cards/             A2A Agent Cards of the default agent pool (python -m controller agents --export agents/cards)
 samples/                  hand-written incidents for checking controller intake (not training data)
 tests/                    unit tests for the pure logic

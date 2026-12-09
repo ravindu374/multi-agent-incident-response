@@ -1,0 +1,75 @@
+{
+  "format": "a2a-oncall/earned-automation",
+  "min_uses": 20,
+  "min_rate": 0.95,
+  "source": "models/memory: 842 verified incidents",
+  "generated_at": "2026-12-09T03:51:45+00:00",
+  "intents": {
+    "reroute_connection": {
+      "worked": 178,
+      "failed": 2,
+      "earned": true,
+      "why": "worked 98.9% of 180 verified uses"
+    },
+    "restore_config": {
+      "worked": 60,
+      "failed": 0,
+      "earned": true,
+      "why": "worked 100.0% of 60 verified uses"
+    },
+    "map_schema_fields": {
+      "worked": 62,
+      "failed": 0,
+      "earned": false,
+      "why": "high risk: always a person"
+    },
+    "quarantine_records": {
+      "worked": 60,
+      "failed": 0,
+      "earned": true,
+      "why": "worked 100.0% of 60 verified uses"
+    },
+    "stop_session": {
+      "worked": 238,
+      "failed": 0,
+      "earned": false,
+      "why": "cannot be undone: always a person"
+    },
+    "stop_process": {
+      "worked": 58,
+      "failed": 0,
+      "earned": false,
+      "why": "cannot be undone: always a person"
+    },
+    "resize_compute": {
+      "worked": 60,
+      "failed": 0,
+      "earned": true,
+      "why": "worked 100.0% of 60 verified uses"
+    },
+    "free_storage": {
+      "worked": 60,
+      "failed": 0,
+      "earned": false,
+      "why": "cannot be undone: always a person"
+    },
+    "restart_component": {
+      "worked": 0,
+      "failed": 0,
+      "earned": false,
+      "why": "0 verified uses, fewer than 20"
+    },
+    "rotate_credential": {
+      "worked": 60,
+      "failed": 0,
+      "earned": false,
+      "why": "high risk: always a person"
+    },
+    "block_client": {
+      "worked": 60,
+      "failed": 0,
+      "earned": true,
+      "why": "worked 100.0% of 60 verified uses"
+    }
+  }
+}

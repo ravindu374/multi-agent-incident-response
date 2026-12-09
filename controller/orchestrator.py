@@ -204,8 +204,13 @@ class Orchestrator:
                 generalists.add(c.agent_id)
             choices.append(c)
         primary = decision.primary
-        await asyncio.gather(*(self._investigate(report, c, d, now, "primary" if c is primary else "consult")
-                               for c in choices))
+        # Answers are kept in the order the agents were asked, not the order they finished in: later steps
+        # break ties by this order, and finishing order varies with I/O (MCP, A2A, an LLM), which made results
+        # differ from run to run. gather() returns them in the order asked.
+        start = len(d.proposals)
+        asked_order = await asyncio.gather(*(self._investigate(report, c, d, now, "primary" if c is primary
+                                                               else "consult") for c in choices))
+        d.proposals[start:] = [p for p in asked_order if p is not None]
         d.first_round = len(d.proposals)
 
         asked = {c.domain for c in choices}
@@ -318,17 +323,15 @@ class Orchestrator:
                 task = InvestigationTask(incident=report, domain=other.domain, role="review", claim=claim,
                                          question=f"does your {other.domain} evidence agree with {claim.agent_id}?")
                 jobs.append(self._review(other.agent_id, other.domain, task, d, now))
-        await asyncio.gather(*jobs)
+        d.reviews += [r for r in await asyncio.gather(*jobs) if r is not None]  # in the order asked (see round 1)
 
     async def _review(self, agent_id: str, domain: str, task: InvestigationTask, d: Deliberation,
-                      now: float | None) -> None:
+                      now: float | None) -> Review | None:
         why = self.registry.check(agent_id, domain, now=now)
         if why:
             d.notes.append(f"review by {agent_id} skipped ({why})")
-            return
-        review = await self._call(agent_id, domain, "review", task, d, now)
-        if review is not None:
-            d.reviews.append(review)
+            return None
+        return await self._call(agent_id, domain, "review", task, d, now)
 
     # -- one call ----------------------------------------------------------------------------------
     async def _call(self, agent_id: str, domain: str, kind: str, task: InvestigationTask | PolicyRequest,

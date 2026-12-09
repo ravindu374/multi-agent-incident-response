@@ -25,8 +25,10 @@ from .tools import EvidenceSource, RecordedEvidence
 
 
 class LocalLink:
-    def __init__(self, agents: dict[str, SpecialistAgent], history: HistoryAgent | None = None):
-        self.agents, self.history_agent = agents, history
+    def __init__(self, agents: dict[str, SpecialistAgent], history: HistoryAgent | None = None,
+                 evidence: EvidenceSource | None = None):
+        """evidence: the agents' shared evidence source, kept so its owner can close it (MCP servers)."""
+        self.agents, self.history_agent, self.evidence = agents, history, evidence
 
     async def investigate(self, card: AgentCard, task: InvestigationTask) -> Proposal:
         return await asyncio.to_thread(self.agents[card.name].handle, task)
@@ -48,11 +50,18 @@ class LocalLink:
         return self.history_agent.remember(request)
 
 
+def evidence_for(card: AgentCard, evidence: EvidenceSource) -> EvidenceSource:
+    """The agent's share of the evidence: over MCP, only the servers of the domains on its card."""
+    scoped = getattr(evidence, "scoped", None)
+    return scoped(card.routing_profile().tools) if scoped else evidence
+
+
 def local_agents(evidence: EvidenceSource, reasoner: str = "rules", model: str | None = None,
-                 cards: list[AgentCard] | None = None) -> dict[str, SpecialistAgent]:
-    """Every investigating agent of the pool (all but the policy and history agents), sharing one evidence source."""
-    brain = OllamaReasoner(model=model) if reasoner == "ollama" else RuleReasoner()
-    return {c.name: SpecialistAgent(c, brain, evidence) for c in (cards or default_pool())
+                 cards: list[AgentCard] | None = None, tool_choice: str = "all") -> dict[str, SpecialistAgent]:
+    """Every investigating agent of the pool (all but the policy and history agents), sharing one evidence source.
+    tool_choice (Ollama only): "all" = the agent reads every tool of the domain; "llm" = the model picks."""
+    brain = OllamaReasoner(model=model, tool_choice=tool_choice) if reasoner == "ollama" else RuleReasoner()
+    return {c.name: SpecialistAgent(c, brain, evidence_for(c, evidence)) for c in (cards or default_pool())
             if c.routing_profile().role not in SERVICE_ROLES}
 
 

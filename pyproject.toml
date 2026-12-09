@@ -28,9 +28,12 @@ service = ["fastapi>=0.115,<1", "uvicorn>=0.30"]
 # Docker (docker-compose.app.yml); without it the service falls back to in-process (non-durable) runs.
 # Python 3.11+ only: before 3.11 LangGraph cannot pass its run context to async nodes, so interrupt() fails.
 durable = ["langgraph>=1.0,<2; python_version >= '3.11'", "langgraph-checkpoint-sqlite>=3,<4; python_version >= '3.11'"]
+# MCP (Block 9, mcp_servers/): the read-only evidence servers and the agents' client for them. mcp 2.x
+# (MCPServer, the 2026-07-28 protocol); runs in the laptop venv (its pywin32 is allowed there).
+mcp = ["mcp>=2.3,<3"]
 
 [project.scripts]
 oncall = "oncall.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["oncall*", "controller*", "agents*", "service*"]
+include = ["oncall*", "controller*", "agents*", "service*", "mcp_servers*"]

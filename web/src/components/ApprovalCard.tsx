@@ -6,18 +6,9 @@ import { useEffect, useState } from "react";
 
 import { api, ApiError, type Approval, type Precedent } from "@/lib/api";
 import { actionText, ago } from "@/lib/format";
+import { savedOperator, saveOperator } from "@/lib/operator";
 
 import { RiskBadge } from "./ui";
-
-const OPERATOR_KEY = "a2a-oncall.operator";
-
-function savedOperator(): string {
-  try {
-    return localStorage.getItem(OPERATOR_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
 
 export function ApprovalCard({ approval, precedents = [], onDecided, showRunLink = true }: {
   approval: Approval;
@@ -40,11 +31,7 @@ export function ApprovalCard({ approval, precedents = [], onDecided, showRunLink
     setBusy(true);
     setError(null);
     try {
-      try {
-        localStorage.setItem(OPERATOR_KEY, operator.trim());
-      } catch {
-        /* private window: fine */
-      }
+      saveOperator(operator.trim());
       // the stage_hash binds this decision to exactly these actions: if they changed, the service refuses
       const result = await api.decide(approval.id, { decision, operator: operator.trim(), stage_hash: approval.stage_hash, comment });
       onDecided?.(result);

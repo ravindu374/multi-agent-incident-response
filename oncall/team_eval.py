@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from agents.local import LocalLink, local_agents
-from agents.tools import RecordedEvidence
+from agents.tools import RecordedEvidence, close_evidence, open_evidence
 from controller.checks import evidence_text
 from controller.classifier import RuleClassifier
 from controller.conformal import ConformalCalibrator
@@ -82,7 +82,8 @@ def oracle_loss(good: list[PlannedAction], truth: dict, seen: str, optimizer, pr
     """The cheapest way to a correct fix an agent found, under the same rules as the controller."""
     options = [optimizer.human_cost(priority)]
     for a in good:  # knowing the truth, the plan is 100% sure: only a high-risk fix is held back
-        held_back = optimizer.policy.approval and bool(approval_reasons([a], 1.0, priority))
+        held_back = optimizer.policy.approval and bool(approval_reasons([a], 1.0, priority,
+                                                                           optimizer.policy.automation))
         options.append(realized_loss([[a]], truth, seen, optimizer, priority, approve=held_back))
     return min(options)
 
@@ -91,12 +92,15 @@ def build_controller(data_dir: Path, model: Path | None = None, calibration: Pat
                      reasoner: str = "rules", ollama_model: str | None = None, careless: list[str] | None = None,
                      shy: list[str] | None = None, approval: bool = True, memory=None, trust: str = "local",
                      past_cases: bool = True, precedent: bool = True, history: str | None = None,
-                     **orchestration):
+                     evidence_kind: str = "recorded", tool_choice: str = "all", **orchestration):
     """The whole controller with in-process agents reading this dataset's evidence bundles.
     memory: an ExperienceStore, served by an in-process history agent (Block 6c) that reports the agents'
     verified record (trust: local / global / off, Block 6b) and similar past incidents, which the experts see
     (past_cases) and the optimizer counts (precedent). history: the controller's mode ("on" when a memory
     is given; "remember" = only store outcomes, as in Block 6a).
+    evidence_kind: "recorded", or "mcp" = the agents read through MCP evidence servers (Block 9a; closed with
+    close_evidence(controller.orchestrator.link.evidence)). The returned evidence, used for scoring, is always
+    the recorded one. tool_choice: "all", or "llm" = an Ollama model picks its own tools.
     orchestration: OrchestratorPolicy fields (cross_check, follow_pointers, escalate, ...)."""
     if model:
         from controller.learned import LogRegClassifier
@@ -109,7 +113,9 @@ def build_controller(data_dir: Path, model: Path | None = None, calibration: Pat
     registry = AgentRegistry(clock=lambda: 0.0)  # in-process agents are always alive: no heartbeat expiry
     for card in default_pool():
         registry.register(card)
-    agents = local_agents(evidence, reasoner, ollama_model)
+    source = evidence if evidence_kind == "recorded" else open_evidence(evidence_kind,
+                                                                        Path(data_dir) / "incidents.jsonl")
+    agents = local_agents(source, reasoner, ollama_model, tool_choice=tool_choice)
     for agent_id in careless or []:  # robustness experiment: make these agents over-eager
         from agents.reasoners.careless import CarelessReasoner
 
@@ -125,7 +131,7 @@ def build_controller(data_dir: Path, model: Path | None = None, calibration: Pat
         keeper = HistoryAgent(next(c for c in default_pool() if c.name == "history"), memory, trust=trust,
                               cases=past_cases or precedent)
     mode = history or ("on" if memory is not None else "off")
-    controller = Controller(Router(classifier, registry, calibrator), LocalLink(agents, history=keeper),
+    controller = Controller(Router(classifier, registry, calibrator), LocalLink(agents, history=keeper, evidence=source),
                             OrchestratorPolicy(share_past_cases=past_cases, **orchestration),
                             OptimizerPolicy(approval=approval, precedent=precedent), history=mode)
     return controller, evidence, classifier, calibrator
@@ -137,11 +143,14 @@ def evaluate_team(data_dir: Path, split: str | None = "val", model: Path | None 
                   escalate: bool = True, careless: list[str] | None = None, second_look_below: float = 0.7,
                   must_propose: bool = True, shy: list[str] | None = None, approval: bool = True,
                   memory: Path | None = None, trust: str = "local", past_cases: bool = True,
-                  precedent: bool = True, show: bool = False, progress: bool = False) -> dict:
+                  precedent: bool = True, show: bool = False, progress: bool = False, evidence_kind: str = "recorded",
+                  tool_choice: str = "all") -> dict:
     """memory: a saved experience memory (Block 6a), served by an in-process history agent (6c): agents
     trusted by their verified record (trust, 6b), similar past incidents shown to the experts (past_cases)
     and counted by the optimizer (precedent). Only read here, never written, so the incidents scored cannot
-    leak into it."""
+    leak into it.
+    evidence_kind: "recorded" or "mcp" (the agents read through MCP evidence servers, Block 9a).
+    tool_choice: "all", or "llm" = an Ollama model picks its own tools (compare tools_per_answer)."""
     pairs = [(r, t) for r, t in load_dataset(data_dir) if split is None or t.get("split") == split][:limit]
     store = None
     if memory is not None:
@@ -156,7 +165,8 @@ def evaluate_team(data_dir: Path, split: str | None = "val", model: Path | None 
         data_dir, model, calibration, reasoner, ollama_model, careless, shy, approval, memory=store, trust=trust,
         past_cases=past_cases, precedent=precedent,
         cross_check=cross_check, follow_pointers=follow_pointers, escalate=escalate,
-        second_look_below=second_look_below, must_propose=must_propose)
+        second_look_below=second_look_below, must_propose=must_propose, evidence_kind=evidence_kind,
+        tool_choice=tool_choice)
     optimizer = controller.optimizer
 
     keys = ["owner_on_team", "owner_asked", "correct_fix", "no_fix", "fixes", "correct_claim", "no_claim",
@@ -164,15 +174,23 @@ def evaluate_team(data_dir: Path, split: str | None = "val", model: Path | None 
             "wrong_contradicted", "right_claims", "right_contradicted", "right_supported", "reviewed_claims",
             "transfers", "transfer_rescued", "escalations", "escalation_rescued", "calls", "failed_calls",
             "remediate", "approve", "approve_wasted", "plan_has_fix", "first_stage_right", "extra_actions",
-            "escalated_but_fixable", "needs_human", "not_approved"]
+            "escalated_but_fixable", "needs_human", "not_approved", "answers", "tools_read"]
     n = dict.fromkeys(keys, 0)
     loss = dict.fromkeys(["plan", "top_claim", "human", "oracle"], 0.0)
-    cost, mistakes = 0.0, []
+    cost, llm_seconds, mistakes = 0.0, 0.0, []
     started = time.monotonic()
-    for i, (report, truth) in enumerate(pairs, 1):
-        res = asyncio.run(controller.handle(report))
-        if progress:
-            progress_line(i, len(pairs), report.incident_id, started, res.plan.kind)
+
+    def deliberations():
+        try:
+            for i, (report, truth) in enumerate(pairs, 1):
+                res = asyncio.run(controller.handle(report))
+                if progress:
+                    progress_line(i, len(pairs), report.incident_id, started, res.plan.kind)
+                yield report, truth, res
+        finally:
+            close_evidence(controller.orchestrator.link.evidence)  # stops MCP evidence servers; recorded: no-op
+
+    for report, truth, res in deliberations():
         d, plan = res.deliberation, res.plan
         owner, priority = truth["owner"], d.routing.priority
         seen = evidence_text(evidence.bundles.get(report.incident_id), report)
@@ -205,6 +223,10 @@ def evaluate_team(data_dir: Path, split: str | None = "val", model: Path | None 
         n["calls"] += len(d.calls)
         n["failed_calls"] += sum(not c.ok for c in d.calls)
         cost += d.cost_units
+        answers = [*d.proposals, *d.reviews]
+        n["answers"] += len(answers)
+        n["tools_read"] += sum(len(a.tools_used) for a in answers)
+        llm_seconds += sum((a.usage or {}).get("seconds") or 0 for a in answers)
 
         # the plan
         stages = plan.stages()
@@ -244,6 +266,9 @@ def evaluate_team(data_dir: Path, split: str | None = "val", model: Path | None 
         "calibrated": calibrator is not None, "cross_check": cross_check, "follow_pointers": follow_pointers,
         "escalate": escalate, "careless": careless or [], "shy": shy or [], "must_propose": must_propose,
         "approval": approval, "plan_approve": n["approve"] / total, "approve_wasted": n["approve_wasted"],
+        "evidence": evidence_kind, "tool_choice": tool_choice,
+        "tools_per_answer": n["tools_read"] / n["answers"] if n["answers"] else None,
+        "llm_seconds_per_incident": llm_seconds / total,
         "memory": None if store is None else {"path": getattr(store, "where", str(memory)), "experiences": len(store),
                                               "trust": trust,
                                               "past_cases": past_cases, "precedent": precedent},

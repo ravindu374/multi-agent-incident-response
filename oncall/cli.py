@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -268,7 +269,7 @@ def cmd_eval_team(lab: Lab, args) -> int:
                       second_look_below=args.second_look_below, must_propose=not args.may_abstain,
                       shy=args.shy, approval=not args.no_approval, memory=args.memory, trust=args.trust,
                       past_cases=not args.no_past_cases, precedent=not args.no_precedent, show=args.show,
-                      progress=args.reasoner == "ollama")
+                      progress=args.reasoner == "ollama", evidence_kind=args.evidence, tool_choice=args.tool_choice)
     m = r["memory"]
     if m:
         print(f"history agent: {m['experiences']} past incidents in {m['path']}; agents' verified record "
@@ -307,7 +308,12 @@ def cmd_eval_team(lab: Lab, args) -> int:
         ("escalations", str(r["escalations"]), f"{r['escalation_rescued']} ended with a correct fix"),
         ("agent calls", f"{r['calls_per_incident']:.2f}", f"per incident ({r['failed_calls']} failed in total)"),
         ("cost", f"{r['cost_per_incident']:.2f}", "agent cost units per incident"),
+        ("tools read per answer", "-" if r["tools_per_answer"] is None else f"{r['tools_per_answer']:.2f}",
+         f"evidence {r['evidence']}; " + ("the model picked its tools" if r["tool_choice"] == "llm"
+                                          else "every tool of the domain")),
     ]
+    if r["llm_seconds_per_incident"]:
+        rows.append(("LLM time", f"{r['llm_seconds_per_incident']:.1f} s", "per incident, all answers added up"))
     print(_table(rows, ("measure", "value", "meaning")))
 
     print("\nthe plan (Block 5c: optimizer + policy agent)")
@@ -552,6 +558,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "memory only; off = planning numbers")
     p.add_argument("--no-past-cases", action="store_true", help="do not show similar past incidents to the experts")
     p.add_argument("--no-precedent", action="store_true", help="the optimizer ignores what fixed similar incidents")
+    p.add_argument("--evidence", choices=["recorded", "mcp"], default="recorded",
+                   help="Block 9a: the agents read in this process, or through MCP evidence servers (stdio)")
+    p.add_argument("--tool-choice", choices=["all", "llm"], default="all",
+                   help="--reasoner ollama: show the model every tool of the domain (all), or let it pick (llm)")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--show", action="store_true", help="print the rounds of every incident that went wrong")
     p.set_defaults(fn=cmd_eval_team)
@@ -602,4 +612,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.fn(Lab(), args)
+    try:
+        return args.fn(Lab(), args)
+    except ImportError as e:  # e.g. --evidence mcp from a Python without the MCP SDK: say how, not a traceback
+        if type(e).__name__ != "McpUnavailable":
+            raise
+        print(f"error: {e}", file=sys.stderr)
+        return 2

@@ -10,6 +10,7 @@ from agents.policy_agent import PolicyAgent
 from agents.reasoners.careless import CarelessReasoner
 from agents.tools import RecordedEvidence
 from controller import DOMAINS
+from controller.automation import everything_earned, nothing_earned
 from controller.contracts import AlertIn, IncidentReport
 from controller.evidence import EvidenceBundle
 from controller.optimizer import Optimizer, OptimizerPolicy
@@ -55,11 +56,11 @@ def deliberation(probs: dict, priority: str = "P3", proposals=(), reviews=()) ->
 
 
 class BeliefTest(unittest.TestCase):
-    opt = Optimizer(TIERS)
+    opt = Optimizer(TIERS, OptimizerPolicy(automation=everything_earned()))  # not the reviewed file
 
     def test_a_strong_claim_in_a_likely_domain_is_acted_on_in_one_stage(self):
         plan = self.opt.plan(deliberation({"data": 0.95}, proposals=[claim("data-strong", "data", act(
-            "stop_session", pid=7))]))
+            "quarantine_records"))]))
         self.assertEqual((plan.kind, [a.stage for a in plan.actions]), ("remediate", [1]))
         self.assertGreater(plan.confidence, 0.8)
         self.assertTrue(plan.options[1].chosen and not plan.options[0].chosen)
@@ -120,9 +121,22 @@ class BeliefTest(unittest.TestCase):
 
     def test_a_safe_confident_fix_still_runs_alone(self):
         plan = self.opt.plan(deliberation({"data": 0.95}, proposals=[claim("data-strong", "data", act(
-            "stop_session", pid=7))]))
+            "quarantine_records"))]))
         self.assertEqual(plan.kind, "remediate")
         self.assertFalse(any(o.label.startswith("a human approves") for o in plan.options))
+
+    def test_a_fix_that_cannot_be_undone_waits_for_a_human_however_sure(self):  # Block 9b
+        plan = self.opt.plan(deliberation({"data": 0.99}, proposals=[claim("data-strong", "data", act(
+            "stop_session", pid=7), confidence=0.99)]))
+        self.assertEqual(plan.kind, "approve")
+        self.assertTrue(any("stop_session cannot be undone" in e for e in plan.evidence))
+
+    def test_an_unearned_kind_of_fix_waits_for_a_human(self):  # Block 9b
+        props = [claim("data-strong", "data", act("quarantine_records"))]
+        unearned = Optimizer(TIERS, OptimizerPolicy(automation=nothing_earned()))
+        plan = unearned.plan(deliberation({"data": 0.95}, proposals=props))
+        self.assertEqual(plan.kind, "approve")
+        self.assertTrue(any("quarantine_records has not earned automation" in e for e in plan.evidence))
 
     def test_a_best_guess_counts_but_less_than_a_claim(self):
         fix = act("stop_session", pid=7)
@@ -168,13 +182,19 @@ class PolicyTest(unittest.TestCase):
                                confidence=confidence, actions=list(actions))
 
     def test_safe_confident_plan_runs_automatically(self):
-        d = check_plan(self.plan(act("restore_config", "metrics-api")))
+        d = check_plan(self.plan(act("restore_config", "metrics-api")), automation=everything_earned())
         self.assertEqual((d.approved, d.needs_human), (True, False))
 
-    def test_high_risk_or_irreversible_and_unsure_needs_a_human(self):
-        self.assertTrue(check_plan(self.plan(act("rotate_credential", role="etl"))).needs_human)
-        self.assertTrue(check_plan(self.plan(act("stop_session", pid=7), confidence=0.6)).needs_human)
-        self.assertFalse(check_plan(self.plan(act("stop_session", pid=7), confidence=0.9)).needs_human)
+    def test_high_risk_or_irreversible_always_needs_a_human(self):  # Block 9b: however sure the plan is
+        for action in (act("rotate_credential", role="etl"), act("stop_session", pid=7)):
+            for confidence in (0.6, 0.99):
+                d = check_plan(self.plan(action, confidence=confidence), automation=everything_earned())
+                self.assertTrue(d.needs_human, (action.intent, confidence))
+
+    def test_a_kind_of_fix_without_earned_automation_needs_a_human(self):
+        plan = self.plan(act("restore_config", "metrics-api"))
+        self.assertTrue(check_plan(plan, automation=nothing_earned()).needs_human)
+        self.assertIn("has not earned automation", check_plan(plan, automation=nothing_earned()).reasons[0])
 
     def test_p1_with_an_unsure_plan_needs_a_human(self):
         self.assertTrue(check_plan(self.plan(act("restore_config", "metrics-api"), confidence=0.5), "P1").needs_human)
@@ -276,7 +296,7 @@ class PipelineTest(unittest.TestCase):
 
     def test_without_a_policy_agent_nothing_is_approved(self):
         res = asyncio.run(self.controller(FixedClassifier(data=0.97), without={"policy"}).handle(self.report("D3")))
-        self.assertEqual(res.plan.kind, "remediate")
+        self.assertEqual(res.plan.kind, "approve")  # stop_session cannot be undone: offered for a human's yes
         self.assertFalse(res.plan.policy.approved)
         self.assertIn("no policy agent", res.plan.policy.reasons[0])
 

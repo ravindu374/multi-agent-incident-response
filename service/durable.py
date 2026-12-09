@@ -5,6 +5,9 @@
                                                          \\-----------------------------------> execute --> next
                                                           \\ (resolved, or no stage left) --> learn --> close
 
+An automatic stage goes to "approve" too when the execution gateway would refuse it without a person (Block 9b:
+the next node previews it; automatic fixes paused, the speed limit, a kind of fix without earned automation).
+
 Each node calls one step of the existing controller (controller/pipeline.py step_*): the routing, the agents
 over A2A, the expected-loss optimizer and the policy agent are unchanged; LangGraph only decides what runs
 next and saves the run's state after every node (checkpoints in state_dir/checkpoints.sqlite).
@@ -67,6 +70,7 @@ class RunState(TypedDict, total=False):
     results: list  # one record per stage handled: decision, outcomes, healthy
     resolved: bool
     answer: str  # the person's answer for the current stage
+    ask: bool  # Block 9b: the gateway would refuse this automatic stage without a person's yes: ask one
 
 
 def _stages(plan: dict) -> int:
@@ -310,12 +314,16 @@ def build_graph(m: DurableRunManager) -> StateGraph:
         return "close" if plan["kind"] == "escalate" or not approved else "next"
 
     async def next_node(state: RunState) -> dict:
-        return {}
+        n, plan = state.get("stage", 0), state["plan"]
+        if state.get("resolved") or n >= _stages(plan) or plan["kind"] == "approve":
+            return {"ask": False}
+        p = RemediationPlan.model_validate(plan)  # an automatic stage: would the gateway let it run alone?
+        return {"ask": await m._needs_person(m.runs[state["run_id"]], report_of(state), p, n + 1, p.stages()[n])}
 
     def after_next(state: RunState) -> str:
         if state.get("resolved") or state.get("stage", 0) >= _stages(state["plan"]):
             return "learn"
-        return "approve" if state["plan"]["kind"] == "approve" else "execute"
+        return "approve" if state["plan"]["kind"] == "approve" or state.get("ask") else "execute"
 
     async def approve(state: RunState) -> dict:
         run, plan, n = m.runs[state["run_id"]], RemediationPlan.model_validate(state["plan"]), state.get("stage", 0)
@@ -330,7 +338,7 @@ def build_graph(m: DurableRunManager) -> StateGraph:
         results = [*state.get("results", []), record]
         m._execution[run.id] = results
         m._changed(run)
-        return {"answer": answer, "results": results, "stage": n + 1}
+        return {"answer": answer, "results": results, "stage": n + 1, "ask": False}
 
     def after_approve(state: RunState) -> str:
         return "execute" if state.get("answer") == "approved" else "next"
@@ -338,6 +346,7 @@ def build_graph(m: DurableRunManager) -> StateGraph:
     async def execute(state: RunState) -> dict:
         run, plan, n = m.runs[state["run_id"]], RemediationPlan.model_validate(state["plan"]), state.get("stage", 0)
         report, actions = report_of(state), plan.stages()[n]
+        grant = m.grant_for(run, plan, n + 1)  # a person's, if one approved this stage; else the policy agent's
         key = f"{run.id}:{n + 1}:{stage_hash(actions)}"
         ledger = m.store.execution(key)
         if ledger is not None and ledger[0] == "done":  # finished before a restart: never again
@@ -349,18 +358,19 @@ def build_graph(m: DurableRunManager) -> StateGraph:
             m._publish(run, "stage_interrupted", stage=n + 1)
         else:
             m._set(run, "executing", stage=n + 1)
-            m._publish(run, "stage_started", stage=n + 1, actions=[f"{a.intent} on {a.target} {a.params}" for a in actions])
+            m._publish(run, "stage_started", stage=n + 1, actions=[f"{a.intent} on {a.target} {a.params}" for a in actions],
+                       by=grant.operator if grant.kind == "person" else "automatic")
             m.store.execution_started(key)
-            outcomes = await m.executor.run_stage(run, report, n + 1, actions)
+            outcomes = await m._run_stage(run, report, n + 1, actions, grant)  # a gateway refusal: rejected
             m.store.execution_done(key, [o.model_dump() for o in outcomes])
         healthy = await m.executor.healthy(run, report)
-        record = {"stage": n + 1, "decision": "approved" if plan.kind == "approve" else "automatic", "healthy": healthy,
+        record = {"stage": n + 1, "decision": "approved" if grant.kind == "person" else "automatic", "healthy": healthy,
                   "actions": [a.model_dump(mode="json") for a in actions], "outcomes": [o.model_dump() for o in outcomes]}
         results = [*state.get("results", []), record]
         m._execution[run.id] = results
         m._changed(run)
         m._publish(run, "stage_finished", stage=n + 1, outcomes=[o.model_dump() for o in outcomes], healthy=healthy)
-        return {"results": results, "stage": n + 1, "resolved": bool(healthy), "answer": ""}
+        return {"results": results, "stage": n + 1, "resolved": bool(healthy), "answer": "", "ask": False}
 
     async def learn(state: RunState) -> dict:
         if not m.executor.can_change:

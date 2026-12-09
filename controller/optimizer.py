@@ -30,7 +30,8 @@
    Stages are ordered by p / cost (fix chance per unit of risk; optimal for one root cause), and every
    prefix of that order is a candidate plan, next to "escalate to a human now". The cheapest wins.
    A plan runs automatically only if the policy agent would let it (controller/policy.py
-   approval_reasons: no high-risk action, nothing irreversible while unsure, ...). When the policy holds
+   approval_reasons: no high-risk action, nothing that cannot be undone, only kinds of fix that earned
+   automation (controller/automation.py), ...). When the policy holds
    a plan back, a human can approve it instead (plan kind "approve"): the human checks each stage
    before it runs, so a wrong fix is rejected and never runs, and a right one runs with the human
    watching. Assumed, as for escalation, that the human can tell a right fix from a wrong one:
@@ -50,6 +51,7 @@ import math
 from dataclasses import dataclass, field
 
 from . import DOMAINS
+from .automation import Automation
 from .checks import CHECK, same_fix
 from .history import describe_fix, precedent
 from .orchestrator import Deliberation
@@ -92,6 +94,8 @@ class OptimizerPolicy:
     # Block 6c: on similar past incidents owned by the fix's domain, how often did this kind of fix resolve
     # them vs another kind (controller/history.py precedent). Moves P(fix | domain) only, never P(domain).
     precedent: bool = True
+    # Block 9b: which kinds of fix may run alone (None: the reviewed config/automation.json)
+    automation: Automation | None = None
     max_stages: int = 3
     priority_value: dict[str, float] = field(default_factory=lambda: dict(PRIORITY_VALUE))
 
@@ -278,7 +282,8 @@ class Optimizer:
         k_max = min(len(ranked), pol.max_stages)
         for k in range(1, k_max + 1):
             stages = ranked[:k]
-            blocked = approval_reasons(self.staged(stages), stages[0].belief, priority) if pol.approval else []
+            blocked = approval_reasons(self.staged(stages), stages[0].belief, priority,
+                                       pol.automation) if pol.approval else []
             if blocked:  # the policy agent would not let it run alone
                 held_back += blocked
                 continue

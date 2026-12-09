@@ -232,6 +232,37 @@ def classify(path: Path, model: Path | None = None) -> None:
         print()
 
 
+def automation(args) -> int:
+    """Block 9b: which kinds of fix have earned automation, from the verified memory. Writes the file only
+    with --write: a person reviews the table first, then commits config/automation.json."""
+    from .automation import DEFAULT_PATH, earn, load
+    from .memory_pg import open_store
+
+    try:
+        store = open_store(args.store, must_exist=True)
+    except FileNotFoundError:
+        print(f"no experience memory at {args.store}")
+        return 1
+    new = earn(store.experiences, args.min_uses, args.min_rate, source=str(args.store))
+    old = load(args.out)
+    rows = []
+    for name, r in new.intents.items():
+        before = "yes" if old.earned(name) else "no"
+        rows.append((name, str(r.worked), str(r.failed), "yes" if r.earned else "no", before, r.why))
+    head = ("kind of fix", "worked", "failed", "earned", "in the file now", "why")
+    widths = [max(len(x[i]) for x in [head, *rows]) for i in range(len(head))]
+    for row in [head, tuple("-" * w for w in widths), *rows]:
+        print("  ".join(c.ljust(w) for c, w in zip(row, widths)).rstrip())
+    print(f"\nbar: {new.min_uses}+ verified uses, {new.min_rate:.0%}+ of them worked; {new.source}")
+    if args.write:
+        print(f"wrote {new.save(args.out)}: review it, then commit it (it counts from then on)")
+    else:
+        print(f"nothing written. Add --write to update {args.out} (default {DEFAULT_PATH.name} in config/)")
+    if hasattr(store, "close"):
+        store.close()
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m controller")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -287,8 +318,17 @@ def main() -> int:
                    help="work every label out again from the stored verified outcomes (after a matching-rule fix)")
     p.add_argument("--export-sql", type=Path, default=None,
                    help="write the memory as SQL rows for the PostgreSQL tables (controller/memory_schema.sql)")
+    p = sub.add_parser("automation", help="Block 9b: which kinds of fix have earned automation (from the verified "
+                                          "memory); --write updates config/automation.json for review")
+    p.add_argument("store", nargs="?", default="models/memory", help="the experience memory (a folder or 'postgres')")
+    p.add_argument("--min-uses", type=int, default=20, help="verified uses a kind of fix needs (default 20)")
+    p.add_argument("--min-rate", type=float, default=0.95, help="share of them that must have worked (default 0.95)")
+    p.add_argument("--out", type=Path, default=Path(__file__).resolve().parent.parent / "config" / "automation.json")
+    p.add_argument("--write", action="store_true", help="write the file (otherwise only print the table)")
     args = parser.parse_args()
 
+    if args.command == "automation":
+        return automation(args)
     if args.command == "agents":
         return agents(args)
     if args.command == "memory":

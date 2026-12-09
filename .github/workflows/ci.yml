@@ -1,5 +1,6 @@
 # Every push and pull request: the Python tests (LangGraph and PostgreSQL included, which the Windows laptop
-# cannot run), the service image with an end-to-end restart test, and the dashboard build.
+# cannot run), the image with an end-to-end Docker smoke test (service + MCP containers), and the
+# dashboard build.
 name: CI
 
 on:
@@ -47,18 +48,22 @@ jobs:
             pyproject.toml
             docker/constraints.txt
       - name: Install (the versions the image pins)
-        run: pip install -c docker/constraints.txt -e ".[agents,service,durable,db]"
+        run: pip install -c docker/constraints.txt -e ".[agents,service,durable,db,mcp]"
       - name: Tests
         run: python -m unittest discover -s tests -t .
 
   image:
-    name: Service image + restart smoke test
+    name: Service image + Docker smoke test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    env:
+      A2A_DATA: ./ci-data   # docker-compose.app.yml mounts it at /app/data in all three containers
+      IMAGE_TAG: ci
+      COMPOSE: docker compose -p smoke -f docker-compose.app.yml -f docker/compose.ci.yml
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
-      - name: Build the service image
+      - name: Build the image (service, evidence and gateway all run it)
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -69,20 +74,17 @@ jobs:
           cache-to: type=gha,mode=max
       - name: A small synthetic dataset
         run: |
-          mkdir ci-data
-          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/ci-data:/out" a2a-oncall-service:ci python -c \
-            "from pathlib import Path; from oncall.synth import generate, write_dataset; write_dataset(Path('/out'), *generate(per_fault=2, seed=53))"
-      - name: Start the durable service
-        run: |
-          docker run -d --name smoke-service -p 127.0.0.1:8000:8000 \
-            -v "$PWD/ci-data:/app/data:ro" -v smoke-state:/state a2a-oncall-service:ci \
-            python -m service --host 0.0.0.0 --port 8000 --incidents data/incidents.jsonl \
-              --executor simulated --data data --memory /state/memory --durable /state
-      - name: Smoke test (a run resolves by itself; a waiting approval survives a container restart)
-        run: python3 docker/smoke.py --url http://127.0.0.1:8000 --data ci-data --container smoke-service
-      - name: Service log
+          mkdir -p ci-data/synthetic/dev
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/ci-data/synthetic/dev:/out" a2a-oncall-service:ci python -c             "from pathlib import Path; from oncall.synth import generate, write_dataset; write_dataset(Path('/out'), *generate(per_fault=2, seed=53))"
+      - name: Secrets (the gateway's ticket key, the two MCP tokens)
+        run: python3 docker/make_secrets.py
+      - name: Start the service, the evidence container and the gateway container
+        run: $COMPOSE up -d --no-build --wait --wait-timeout 180
+      - name: Smoke test (walls and tokens, a fix by itself, an approval across a restart, the kill switch, the audit log)
+        run: python3 docker/smoke.py --url http://127.0.0.1:8000 --data ci-data/synthetic/dev --project smoke
+      - name: Container logs
         if: always()
-        run: docker logs smoke-service
+        run: $COMPOSE logs --no-color
 
   web:
     name: Dashboard build

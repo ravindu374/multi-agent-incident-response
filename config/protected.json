@@ -1,0 +1,16 @@
+{
+  "format": "a2a-oncall/protected-targets",
+  "about": "Never touched by the execution gateway, not even with a person's approval: a person who must do one of these does it by hand, outside the system. A rule matches an action when every field it names matches (intent, target, and each param: the value, or one of the values of a list).",
+  "rules": [
+    {"target": "prometheus",
+     "why": "the monitoring itself: without it nobody can tell whether a fix worked"},
+    {"intent": "block_client", "params": {"ip": "172.18.0.1"},
+     "why": "the Docker host's address: operators and the health checks reach the platform from it"},
+    {"intent": "rotate_credential", "params": {"role": "postgres"},
+     "why": "the database superuser: rotating it locks the administrators out"},
+    {"intent": "stop_session", "params": {"usename": "postgres"},
+     "why": "the superuser's sessions: administrators and maintenance"},
+    {"intent": "stop_process", "params": {"pid": 1},
+     "why": "pid 1 is a component's main process: stopping it stops the component (restart_component exists for that)"}
+  ]
+}
