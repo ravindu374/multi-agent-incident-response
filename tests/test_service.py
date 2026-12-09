@@ -150,6 +150,7 @@ class AutomaticPlanTest(ServiceCase):
                 self.assertEqual(len(self.store(manager)), 1)  # the verified outcome was remembered
                 stats = (await c.get(f"{API}/stats")).json()
                 self.assertEqual((stats["runs"], stats["by_status"], stats["resolved_share"]), (1, {"resolved": 1}, 1.0))
+                self.assertEqual(stats["active"], 0)  # finished runs are not active
 
         asyncio.run(main())
 
@@ -205,12 +206,15 @@ class ApprovalTest(ServiceCase):
             async with self.client(app) as c:
                 run_id, approval = await self.start_and_wait_for_the_request(c, manager)
                 self.assertEqual(approval["actions"][0]["intent"], "map_schema_fields")
+                stats = (await c.get(f"{API}/stats")).json()
+                self.assertEqual((stats["active"], stats["pending_approvals"]), (1, 1))  # waiting for a person is active
                 stale = await c.post(f"{API}/approvals/{approval['id']}", json=self.decision(approval, stage_hash="old"))
                 self.assertEqual(stale.status_code, 409)  # approving other actions than the ones waiting: refused
                 ok = await c.post(f"{API}/approvals/{approval['id']}", json=self.decision(approval))
                 self.assertEqual((ok.status_code, ok.json()["status"], ok.json()["operator"]), (200, "approved", "ravindu"))
                 run = await manager.wait(run_id)
                 self.assertEqual(run.status, "resolved")
+                self.assertEqual((await c.get(f"{API}/stats")).json()["active"], 0)
                 again = await c.post(f"{API}/approvals/{approval['id']}", json=self.decision(approval))
                 self.assertEqual(again.status_code, 409)
                 names = [e["event"] for e in parse_sse((await c.get(f"{API}/runs/{run_id}/events")).text)]

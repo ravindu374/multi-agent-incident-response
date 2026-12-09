@@ -479,6 +479,7 @@ class RunManager:
         to_decide = [m for r in runs if (m := minutes(r.created_at, r.decided_at)) is not None]
         to_resolve = [m for r in runs if r.status == "resolved" and (m := minutes(r.created_at, r.finished_at)) is not None]
         return {"runs": len(runs), "by_status": by_status,
+                "active": sum(r.status not in TERMINAL for r in runs),  # queued, investigating, waiting or executing
                 "pending_approvals": sum(a.status == "pending" for a in self.approvals.values()),
                 "resolved_share": (by_status.get("resolved", 0) / len(verified)) if verified else None,
                 "mean_minutes_to_plan": sum(to_decide) / len(to_decide) if to_decide else None,

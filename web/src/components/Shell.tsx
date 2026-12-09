@@ -1,6 +1,5 @@
 "use client";
 
-import clsx from "clsx";
 import { Bot, LayoutDashboard, Power, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -8,6 +7,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { api, API_URL, type Ready, type SwitchMode } from "@/lib/api";
 import { SWITCH } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 import { FeedProvider, useFeed } from "./Feed";
 import { Notices } from "./Notices";
@@ -29,23 +29,26 @@ function Nav() {
     api.ready().then((r) => setMode(r.gateway)).catch(() => setMode(null));
   }, [tick]);
   return (
-    <nav className="flex gap-1 md:flex-col">
+    <nav className="flex flex-wrap gap-2 md:flex-col">
       {NAV.map(({ href, label, icon: Icon }) => {
         const active = href === "/" ? path === "/" || path.startsWith("/runs") : path.startsWith(href);
         return (
           <Link
-            key={href} href={href}
-            className={clsx("flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium",
-              active ? "bg-panel-2 text-fg" : "text-muted hover:bg-panel-2 hover:text-fg")}
+            key={href} href={href} aria-current={active ? "page" : undefined}
+            className={cn("flex h-10 items-center gap-2 rounded-lg px-4",
+              active ? "bg-dominant font-extrabold text-dominant-ink" : "text-muted hover:bg-panel-2 hover:text-fg")}
           >
-            <Icon className="h-4 w-4" aria-hidden />
+            <Icon className="size-4" aria-hidden />
             <span>{label}</span>
             {href === "/approvals" && pending > 0 && (
-              <span className="ml-auto rounded-full bg-amber-500 px-1.5 text-xs font-semibold text-white">{pending}</span>
+              <span className="ml-auto inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-warn px-2 text-label text-panel">
+                {pending}
+              </span>
             )}
             {href === "/gateway" && mode && mode !== "on" && (
-              <span className={clsx("ml-auto rounded-full px-1.5 text-xs font-semibold", SWITCH[mode].className)}>
-                {SWITCH[mode].label.toLowerCase()}
+              <span className={cn("ml-auto inline-flex h-6 items-center rounded-full px-2 text-label",
+                active ? "bg-dominant-ink text-dominant" : SWITCH[mode].className)}>
+                {SWITCH[mode].label}
               </span>
             )}
           </Link>
@@ -69,22 +72,23 @@ function ServiceStatus() {
   }, []);
   const ok = !down && state === "live";
   return (
-    <div className="space-y-1 text-xs text-muted">
-      <div className="flex items-center gap-2">
-        <span className={clsx("h-2 w-2 rounded-full", ok ? "bg-emerald-500" : down ? "bg-rose-500" : "bg-amber-500")} aria-hidden />
+    <div className="space-y-2 text-meta text-muted">
+      <div className="flex items-center gap-2 text-fg">
+        <span className={cn("size-2 rounded-full", ok ? "animate-pulse bg-accent" : down ? "bg-bad" : "bg-warn")} aria-hidden />
         {down ? `service unreachable at ${API_URL}` : ok ? "service connected, live" : "connecting…"}
       </div>
       {ready && !down && (
-        <>
-          <div>executor: {ready.executor}</div>
-          {ready.gateway && <div>kill switch: {SWITCH[ready.gateway].label.toLowerCase()}</div>}
-          <div>
-            history agent: {ready.history}
+        <dl className="grid grid-cols-[auto_1fr] gap-x-2">
+          <dt className="text-faint">executor</dt><dd>{ready.executor}</dd>
+          {ready.gateway && <><dt className="text-faint">kill switch</dt><dd>{SWITCH[ready.gateway].label.toLowerCase()}</dd></>}
+          <dt className="text-faint">history</dt>
+          <dd>
+            {ready.history}
             {ready.memory != null && ` · remembers ${ready.memory} incident${ready.memory === 1 ? "" : "s"}`}
-          </div>
-          <div>agents available: {ready.agents_available}/{ready.agents}</div>
-          <div>runs: {ready.durable ? "survive restarts (LangGraph)" : "in memory (lost on restart)"}</div>
-        </>
+          </dd>
+          <dt className="text-faint">agents</dt><dd>{ready.agents_available}/{ready.agents} available</dd>
+          <dt className="text-faint">runs</dt><dd>{ready.durable ? "survive restarts (LangGraph)" : "in memory (lost on restart)"}</dd>
+        </dl>
       )}
     </div>
   );
@@ -93,16 +97,16 @@ function ServiceStatus() {
 export function Shell({ children }: { children: ReactNode }) {
   return (
     <FeedProvider>
-      <div className="min-h-screen md:grid md:grid-cols-[15rem_1fr]">
-        <aside className="flex flex-col gap-6 border-b border-line bg-panel px-4 py-4 md:sticky md:top-0 md:h-screen md:border-b-0 md:border-r">
-          <div>
-            <div className="text-sm font-semibold text-fg">a2a-oncall</div>
-            <div className="text-xs text-muted">multi-agent incident response</div>
+      <div className="min-h-screen md:grid md:grid-cols-[16rem_1fr]">
+        <aside className="flex flex-col gap-8 border-b border-line bg-panel p-4 md:sticky md:top-0 md:h-screen md:border-b-0 md:border-r">
+          <div className="px-4 pt-2">
+            <div className="font-display text-body font-extrabold tracking-tight text-fg">a2a-oncall</div>
+            <div className="text-meta text-muted">multi-agent incident response</div>
           </div>
           <Nav />
-          <div className="mt-auto hidden md:block"><ServiceStatus /></div>
+          <div className="mt-auto hidden px-4 md:block"><ServiceStatus /></div>
         </aside>
-        <main className="min-w-0 px-4 py-6 md:px-8">{children}</main>
+        <main className="min-w-0 px-4 py-8 md:px-12">{children}</main>
       </div>
       <Notices />
     </FeedProvider>

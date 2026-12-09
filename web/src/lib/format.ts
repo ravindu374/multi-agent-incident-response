@@ -1,23 +1,40 @@
 import type { PlannedAction, RunEvent, RunStatus, SwitchMode } from "./api";
 
+/** Data colors (web/DESIGN.md section 2): only inside data marks such as the domain dot and probability bars. */
 export const DOMAIN_COLOR: Record<string, string> = {
-  network: "#257de0",
-  data: "#f47230",
-  infra: "#00a884",
-  security: "#d99a00",
+  network: "var(--data-network)",
+  data: "var(--data-data)",
+  infra: "var(--data-infra)",
+  security: "var(--data-security)",
+};
+
+// Status tints (web/DESIGN.md section 2): a 15% tint with full-strength text; "in progress" is the dominant color.
+const NEUTRAL = "bg-panel-2 text-muted";
+const BUSY = "bg-dominant/15 text-dominant";
+const OK = "bg-ok/15 text-ok";
+const WARN = "bg-warn/15 text-warn";
+const BAD = "bg-bad/15 text-bad";
+
+/** Text color for a tone, for words that carry a status without a tint behind them. */
+export const TONE_TEXT: Record<Tone, string> = {
+  neutral: "text-muted",
+  info: "text-dominant",
+  good: "text-ok",
+  warn: "text-warn",
+  bad: "text-bad",
 };
 
 export const STATUS: Record<RunStatus, { label: string; className: string }> = {
-  queued: { label: "Queued", className: "bg-slate-500/15 text-slate-600 dark:text-slate-300" },
-  investigating: { label: "Investigating", className: "bg-sky-500/15 text-sky-700 dark:text-sky-300" },
-  awaiting_approval: { label: "Needs approval", className: "bg-amber-500/20 text-amber-800 dark:text-amber-300" },
-  executing: { label: "Executing", className: "bg-sky-500/15 text-sky-700 dark:text-sky-300" },
-  resolved: { label: "Resolved", className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" },
-  unresolved: { label: "Unresolved", className: "bg-rose-500/15 text-rose-700 dark:text-rose-300" },
-  escalated: { label: "Escalated", className: "bg-violet-500/15 text-violet-700 dark:text-violet-300" },
-  planned: { label: "Planned (dry run)", className: "bg-slate-500/15 text-slate-600 dark:text-slate-300" },
-  failed: { label: "Failed", className: "bg-rose-500/15 text-rose-700 dark:text-rose-300" },
-  cancelled: { label: "Cancelled", className: "bg-slate-500/15 text-slate-600 dark:text-slate-300" },
+  queued: { label: "Queued", className: NEUTRAL },
+  investigating: { label: "Investigating", className: BUSY },
+  awaiting_approval: { label: "Needs approval", className: WARN },
+  executing: { label: "Executing", className: BUSY },
+  resolved: { label: "Resolved", className: OK },
+  unresolved: { label: "Unresolved", className: BAD },
+  escalated: { label: "Escalated", className: WARN },
+  planned: { label: "Planned (dry run)", className: NEUTRAL },
+  failed: { label: "Failed", className: BAD },
+  cancelled: { label: "Cancelled", className: NEUTRAL },
 };
 
 /** The execution gateway's kill switch, in words. */
@@ -25,19 +42,19 @@ export const SWITCH: Record<SwitchMode, { label: string; help: string; className
   on: {
     label: "On",
     help: "Fixes that earned it run on their own; everything else waits for a person.",
-    className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+    className: OK,
     tone: "good",
   },
   pause: {
     label: "Paused",
     help: "Nothing runs on its own: every fix waits for a person's yes.",
-    className: "bg-amber-500/20 text-amber-800 dark:text-amber-300",
+    className: WARN,
     tone: "warn",
   },
   freeze: {
     label: "Frozen",
     help: "Nothing runs at all, not even a fix a person approved.",
-    className: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+    className: BAD,
     tone: "bad",
   },
 };
@@ -48,11 +65,7 @@ const SWITCH_VERB: Record<SwitchMode, string> = {
   freeze: "froze the execution gateway",
 };
 
-export const RISK_CLASS: Record<string, string> = {
-  low: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-  medium: "bg-amber-500/20 text-amber-800 dark:text-amber-300",
-  high: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
-};
+export const RISK_CLASS: Record<string, string> = { low: OK, medium: WARN, high: BAD };
 
 export function pct(value: number | null | undefined, digits = 0): string {
   return value == null ? "–" : `${(value * 100).toFixed(digits)}%`;
@@ -60,7 +73,7 @@ export function pct(value: number | null | undefined, digits = 0): string {
 
 export function clock(iso: string | null | undefined): string {
   if (!iso) return "–";
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 }
 
 export function ago(iso: string | null | undefined): string {
@@ -74,6 +87,12 @@ export function ago(iso: string | null | undefined): string {
 export function minutes(value: number | null | undefined): string {
   if (value == null) return "–";
   return value < 1 ? `${Math.round(value * 60)}s` : `${value.toFixed(1)} min`;
+}
+
+/** minutes() split into a figure and its unit, for a metric whose unit is set smaller than the figure. */
+export function minutesParts(value: number | null | undefined): { value: string; unit?: string } {
+  if (value == null) return { value: "–" };
+  return value < 1 ? { value: String(Math.round(value * 60)), unit: "s" } : { value: value.toFixed(1), unit: "min" };
 }
 
 export function actionText(a: PlannedAction): string {

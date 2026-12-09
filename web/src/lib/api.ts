@@ -160,6 +160,8 @@ export interface RunEvent {
 export interface Stats {
   runs: number;
   by_status: Partial<Record<RunStatus, number>>;
+  /** runs not finished yet (queued, investigating, awaiting approval, executing), over all runs */
+  active: number;
   pending_approvals: number;
   resolved_share: number | null;
   mean_minutes_to_plan: number | null;

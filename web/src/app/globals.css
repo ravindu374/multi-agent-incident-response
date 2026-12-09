@@ -1,8 +1,16 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
-/* Design tokens: light by default, dark when the system asks for it. Utilities: bg-panel, border-line,
-   text-fg, text-muted, ... (see @theme below). Status, risk and domain colours live in src/lib/format.ts. */
+/* Design tokens. The rules behind them: web/DESIGN.md. Light by default, dark when the system asks for it
+   (no .dark class: the `dark:` variant follows prefers-color-scheme). */
 :root {
+  /* brand: one dominant color, one accent */
+  --dominant: #0b4f5c;
+  --dominant-ink: #ffffff;
+  --accent: #1d6fd8;
+  --accent-ink: #ffffff;
+  /* neutrals: surfaces from darkest to lightest step, borders, text from strongest to weakest */
   --bg: #f4f6f9;
   --panel: #ffffff;
   --panel-2: #eef1f5;
@@ -10,12 +18,26 @@
   --fg: #111827;
   --muted: #4b5563;
   --faint: #8a94a3;
-  --accent: #1d6fd8;
+  /* status: meaning only, always next to a word or an icon */
+  --ok: #157f4a;
+  --warn: #a86400;
+  --bad: #c0362c;
+  /* data: inside data marks only (the domain dot, probability bars) */
+  --data-network: #257de0;
+  --data-data: #f47230;
+  --data-infra: #00a884;
+  --data-security: #d99a00;
+  /* the one shadow, for floating layers */
+  --float-shadow: 0 12px 32px rgb(0 0 0 / 0.24);
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
+    --dominant: #6cc4cf;
+    --dominant-ink: #06262c;
+    --accent: #5aa8ff;
+    --accent-ink: #06182e;
     --bg: #0b0e14;
     --panel: #11151d;
     --panel-2: #181d27;
@@ -23,12 +45,35 @@
     --fg: #e6e9ee;
     --muted: #a3acb9;
     --faint: #6b7483;
-    --accent: #5aa8ff;
+    --ok: #4cc38a;
+    --warn: #f0b44c;
+    --bad: #ff7b72;
+    --float-shadow: 0 12px 32px rgb(0 0 0 / 0.56);
     color-scheme: dark;
   }
 }
 
 @theme inline {
+  /* only the type scale exists: 12 / 16 / 48 / 144 px (text-sm, text-xl, ... are gone on purpose) */
+  --text-*: initial;
+  --text-meta: 0.75rem;
+  --text-meta--line-height: 1rem;
+  --text-body: 1rem;
+  --text-body--line-height: 1.5rem;
+  --text-display: 3rem;
+  --text-display--line-height: 3.5rem;
+  --text-hero: 9rem;
+  --text-hero--line-height: 9rem;
+
+  /* fonts, loaded by next/font in src/app/layout.tsx */
+  --font-display: var(--font-bricolage), sans-serif;
+  --font-sans: var(--font-public), sans-serif;
+  --font-mono: var(--font-jetbrains), monospace;
+
+  --color-dominant: var(--dominant);
+  --color-dominant-ink: var(--dominant-ink);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
   --color-bg: var(--bg);
   --color-panel: var(--panel);
   --color-panel-2: var(--panel-2);
@@ -36,13 +81,46 @@
   --color-fg: var(--fg);
   --color-muted: var(--muted);
   --color-faint: var(--faint);
-  --color-accent: var(--accent);
-  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-bad: var(--bad);
+  --color-data-network: var(--data-network);
+  --color-data-data: var(--data-data);
+  --color-data-infra: var(--data-infra);
+  --color-data-security: var(--data-security);
+
+  /* shadcn/ui's names, for components added with `npx shadcn add`. Its `muted` and `accent` mean surfaces
+     there and are ours here: in an added component use bg-panel-2 for bg-muted / bg-accent, text-muted for
+     text-muted-foreground, text-fg for text-accent-foreground. */
+  --color-background: var(--panel);
+  --color-foreground: var(--fg);
+  --color-card: var(--panel);
+  --color-card-foreground: var(--fg);
+  --color-popover: var(--panel);
+  --color-popover-foreground: var(--fg);
+  --color-primary: var(--dominant);
+  --color-primary-foreground: var(--dominant-ink);
+  --color-secondary: var(--panel-2);
+  --color-secondary-foreground: var(--fg);
+  --color-muted-foreground: var(--muted);
+  --color-destructive: var(--bad);
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--dominant);
+
+  --shadow-float: var(--float-shadow);
 }
 
-body {
-  background: var(--bg);
-  color: var(--fg);
-  font-family: var(--font-sans);
+/* a label: 12px, weight 800, uppercase (table headers, card titles, buttons, chips) */
+@utility text-label {
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--dominant);
+  outline-offset: 2px;
 }
