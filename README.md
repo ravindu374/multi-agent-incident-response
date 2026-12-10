@@ -285,7 +285,7 @@ python -m service --incidents data/synthetic/dev/incidents.jsonl --model models/
 | `GET /api/v1/approvals?status=pending` | what waits for a person |
 | `POST /api/v1/approvals/{id}` | approve or reject one stage (`decision`, `operator`, `stage_hash`) |
 | `GET /api/v1/events` | every run's steps (SSE), for a dashboard |
-| `GET /api/v1/agents`, `/stats`, `/incidents`, `/health`, `/ready` | pool, counts and times, runnable incidents, probes |
+| `GET /api/v1/agents`, `/stats`, `/incidents`, `/health`, `/ready` | pool, counts (incl. runs still in progress) and times, runnable incidents, probes |
 
 Executors: `dryrun` (default) changes nothing; `simulated` pretends to run stages and judges health from
 the synthetic answer key (lab code, wired only in the demo entry point: the service itself never reads
@@ -296,17 +296,38 @@ PostgreSQL). No login yet: keep it on localhost.
 
 ## The operations dashboard (Block 7b)
 
-`web/` is a **Next.js 16 + React 19 + TypeScript + Tailwind 4** dashboard on top of the incident service.
-It holds one Server-Sent Events connection to the service's global feed (shared by every page) and opens a
-second one per incident page; the browser reconnects by itself and the service replays what was missed.
+![The Operations page: the number of incidents in progress, a metrics strip, the runs, the live activity feed and the incident picker](web/screenshots/operations.png)
+
+`web/` is a **Next.js 16.5 + React 19 + TypeScript + Tailwind 4** dashboard on top of the incident service,
+with **shadcn/ui** (Radix) for buttons and form fields. It holds one Server-Sent Events connection to the
+service's global feed (shared by every page) and opens a second one per incident page; the browser
+reconnects by itself and the service replays what was missed.
 
 | page | what it shows |
 |---|---|
-| Operations `/` | tiles (active, needs approval, resolved share, time to plan / resolve, agent calls), the runs, a live activity feed, and "start an incident" |
+| Operations `/` | the number of incidents in progress as the page's one large figure (counted by the service over every run), a metrics strip (needs approval, resolved share, time to plan / resolve, agent calls), the runs, a live activity feed, and "start an incident" |
 | Incident `/runs/{id}` | the live timeline next to the record: routing probabilities, each agent's answer and the reviews of it, the plan options with expected loss, the policy agent's reasons, similar past incidents, what was executed; the approval card when a stage waits for a person |
 | Approvals `/approvals` | pending stages with their exact actions, root cause and precedents; approve / reject with a name and a comment (sent with the stage's fingerprint); decided ones below |
-| Agents `/agents` | the pool from the Agent Cards: role, tier, domain, model, live status, answers, failures, latency |
-| Gateway `/gateway` | the execution gateway (Block 9c): the kill switch (on / pause / freeze), what may run alone, what is never touched, the speed limit, and the audit log with its hash-chain check |
+| Agents `/agents` | the pool from the Agent Cards: role, tier, domain, model, live status, answers, failures, latency; how many are up |
+| Gateway `/gateway` | the execution gateway (Block 9c): the kill switch's state in large type with its controls (on / pause / freeze), stages run and refused, what may run alone, what is never touched, the speed limit, and the audit log with its hash-chain check |
+
+| An incident waiting for approval (dark) | The execution gateway (light) |
+|---|---|
+| ![The incident page: status, the approval card with the exact actions and their risk, the plan and the live timeline](web/screenshots/incident.png) | ![The Gateway page: the kill switch in large type with its controls, then stages run, refused and audit entries](web/screenshots/gateway.png) |
+
+**Design.** The look follows the rules in [`web/DESIGN.md`](web/DESIGN.md), applied to every screen:
+
+- **Type:** Bricolage Grotesque for titles and figures, Public Sans for text, JetBrains Mono for ids and
+  actions, served by the app itself (`next/font`, no CDN). Four sizes, each about 3x the one below
+  (12 / 16 / 48 / 144 px), and only the extreme weights 200 and 800.
+- **Color:** one dominant color (petrol) for structure and one accent (blue) for what is live. Green, amber
+  and red appear only where they mean a state (resolved, waiting, failed), always next to a word; the four
+  domain colors only inside data marks (dots, probability bars). No purple, no gradients.
+- **Layout:** an 8px spacing grid; left-aligned pages split unevenly; metrics in one strip instead of a row
+  of tiles; at most one large figure per screen; borders and background steps instead of drop shadows.
+- **Components:** the project's own in `web/src/components/ui/` (page header, metrics strip, badges,
+  timeline, table cells) and shadcn/ui's Button, Input and Label, restyled to these rules. `DESIGN.md` lists
+  them with their import paths, so a new screen reuses them instead of starting over.
 
 ```bash
 # terminal 1: the service (see above)
@@ -317,7 +338,8 @@ cd web && npm install && npm run dev        # http://localhost:3000
 
 The service URL comes from `NEXT_PUBLIC_API_URL` (default `http://127.0.0.1:8000`); the service allows
 `localhost:3000` (CORS). `npm run build` type-checks and builds; `npm run typecheck` only type-checks.
-Light and dark follow the system setting; on a phone the tables drop their less important columns.
+Light and dark follow the system setting; on a phone the metrics wrap and the tables drop their less
+important columns.
 
 ## Durable runs with LangGraph, in Docker (Block 8)
 
@@ -548,7 +570,8 @@ service/                  the incident service: FastAPI API, live SSE feed, appr
 mcp_servers/              MCP servers (Block 9): read-only evidence per domain, the execution gateway (tickets,
                           checks, ledger + audit log), backends, HTTP + tokens for Docker, the local ask demo
 config/                   reviewed configuration: earned automation, the gateway's never-touch list
-web/                      the operations dashboard: Next.js + TypeScript + Tailwind (Block 7b)
+web/                      the operations dashboard (Block 7b): Next.js + TypeScript + Tailwind + shadcn/ui; its
+                          design rules in web/DESIGN.md, screenshots in web/screenshots/
 docker/                   the image (Blocks 8, 9c): Dockerfile, pinned versions, the secrets maker, the CI
                           smoke test and its probe, the CI compose override
 .github/workflows/        CI: tests (+ PostgreSQL, LangGraph, MCP), image + Docker smoke test, dashboard build
