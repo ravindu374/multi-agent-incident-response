@@ -3,3 +3,8 @@ node_modules/
 next-env.d.ts
 *.tsbuildinfo
 .env*.local
+
+# written by `next dev`: AI-agent instructions (agentRules is off in next.config.ts; the upgrade-reminder
+# block of experimental.agentUpgrade still writes AGENTS.md). Local only.
+/AGENTS.md
+/CLAUDE.md

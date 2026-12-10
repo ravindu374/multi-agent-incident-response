@@ -181,4 +181,4 @@ the small dataset and port 8013.
 | A container is not healthy | Read its log: `docker compose -f docker-compose.app.yml logs gateway` (or `evidence`, `service`). |
 | `No module named 'mcp'` or similar on Windows | The command ran with another Python (e.g. conda base). Use `.\.venv\Scripts\python.exe`. |
 | The *Gateway* page says the service runs without the execution gateway | The service was started without `--executor gateway` (e.g. an older command). Use the commands above. |
-| `npm run dev` created `web/AGENTS.md` and `web/CLAUDE.md` | Next.js 16.3 writes these for AI coding tools. Delete them, or add `agentRules: false` to `web/next.config.ts`. |
+| `npm run dev` created `web/AGENTS.md` | Next.js writes its upgrade reminders there for AI coding tools. It is harmless and git ignores it (`web/.gitignore`); delete it any time. |
